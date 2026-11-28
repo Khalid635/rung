@@ -37,3 +37,26 @@
   `http.disconnect` can arrive after the body). Regression test added:
   `test_l1_body_size_middleware_keeps_sse_stream_alive` in
   `tests/test_batch9.py` (state + progress + done events).
+
+
+## Deploy finding: Render serving stale code (2026-11-28 ~23:00-23:15)
+- Commit 7c23d92 pushed; Render deploy dep-dc5gekgae00c73epm1eg created
+  from commit 7c23d92 (verified via the Render API) and marked live.
+- BUT the live backend still serves the pre-Batch-9 code, verified four
+  independent ways over ~20 min: Referrer-Policy still `no-referrer`
+  (new: strict-origin-when-cross-origin), COOP still `same-origin`
+  (new: same-origin-allow-popups), CSP still `frame-ancestors 'none'`
+  only, auth cookies still plain `cp_*` (new prod: `__Secure-` prefix),
+  TOTP setup with no password still returns 200 (new: 422), logout
+  still sets no Clear-Site-Data header. Vercel (frontend) DID pick up
+  the new headers, so this is Render-backend-specific.
+- Most likely cause: stale Docker build cache on Render (the image
+  contains pre-Batch-9 code despite the deploy recording 7c23d92).
+  Remedy: manual redeploy from the Render dashboard with "Clear build
+  cache & deploy". The live chunked-body 413 check is inconclusive
+  (Render's edge may de-chunk the body and re-send it with a
+  Content-Length, which even the old middleware would 413 on) — the
+  middleware is proven by the unit tests instead.
+- The new frontend works fine against the old backend meanwhile (the
+  old TOTP endpoints ignore the extra password field), so nothing is
+  broken for users; the fixes are just not live yet.
