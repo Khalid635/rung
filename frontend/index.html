@@ -18,6 +18,63 @@
     />
     <meta property="og:image" content="https://rung-cp.vercel.app/og.png" />
     <meta name="twitter:card" content="summary_large_image" />
+    <link rel="canonical" href="https://rung-cp.vercel.app/" />
+    <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@type": "FAQPage",
+      "mainEntity": [
+        {
+          "@type": "Question",
+          "name": "Is it really free?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Yes. Rung runs on free hosting tiers and the Codeforces public API — there is no paid plan, no card, and no trial that runs out."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Do I need a password or my Codeforces login?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "No. You only register with an email and a password for this site. Your Codeforces handle is public data — we never ask for your Codeforces password."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "What data is saved about me?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Your email address, and your password only as an Argon2 hash — never in plain text. Your submissions and problems come from the public Codeforces API. Your notes and settings are written by you, not taken from the API. You can export everything or delete your account in Settings."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "How is this different from my Codeforces profile?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Your profile shows what you did. Rung turns it into a plan: weak topics from your acceptance rate, one scored pick at a time with the reason shown, and revision on a schedule. The score formula is on this page — nothing hidden."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Why is the first load slow?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "The backend runs on Render’s free tier, which sleeps after about 15 minutes idle. The first visit wakes it up — that takes up to a minute. After that it stays fast until it idles again. Nothing is wrong with your connection."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Why does it suggest problems below my rating?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Because a weak tag matters more than the number. A 1300-rated dp problem when your dp acceptance is 45% teaches more than a 1500-rated problem on a tag you already ace. Picks below a score of 25 are dropped — if only two picks clear the bar, you see two."
+          }
+        }
+      ]
+    }
+    </script>
     <title>Rung — Codeforces Practice Planner</title>
   </head>
   <body>

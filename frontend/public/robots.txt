@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /
+Sitemap: https://rung-cp.vercel.app/sitemap.xml

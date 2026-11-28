@@ -8,6 +8,7 @@ import { useLanguage } from './i18n';
 import { useTheme } from './hooks/useTheme';
 import { AppShell } from './components/layout';
 import { PaletteProvider } from './components/CommandPalette';
+import { useSeoHead } from './lib/seo';
 import Landing from './pages/Landing';
 import Privacy from './pages/Privacy';
 import Terms from './pages/Terms';
@@ -76,6 +77,7 @@ function AppRoutes() {
   const { theme, toggle: toggleTheme } = useTheme();
   const { t } = useLanguage();
   usePaletteParam();
+  useSeoHead();
   /* Batch 5 — PWA update: the worker announces a new version; the user
      reloads when ready (never a forced reload mid-sync). */
   useEffect(() => {
