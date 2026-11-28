@@ -21,7 +21,7 @@ services:
       - key: SECRET_KEY
         sync: false
       - key: CORS_ORIGINS
-        value: https://cp-compass-phi.vercel.app
+        value: https://rung-cp.vercel.app,https://cp-compass-phi.vercel.app
       - key: ENV
         value: production
       - key: CF_API_BASE

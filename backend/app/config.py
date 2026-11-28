@@ -125,7 +125,7 @@ assert not (COOKIE_SAMESITE == "none" and not COOKIE_SECURE), \
 
 # --- Batch 6: password recovery + least-privilege DB role ------------------
 # FRONTEND_URL is the base URL baked into password-reset links. Prod
-# must set it in Render env to https://cp-compass-phi.vercel.app —
+# must set it in Render env to https://rung-cp.vercel.app —
 # until then a live reset link points at localhost (stated limit).
 FRONTEND_URL = os.environ.get("FRONTEND_URL", "http://localhost:5173").rstrip("/")
 # Password-reset tokens: single-use, 30 minutes.

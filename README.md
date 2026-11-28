@@ -20,7 +20,7 @@ English + Bangla UI. Dark theme with a single teal accent.
 
 ## Live demo
 
-- Frontend: https://cp-compass-phi.vercel.app
+- Frontend: https://rung-cp.vercel.app
 - Backend: https://cp-compass-api-1j9a.onrender.com (Render free tier — sleeps after ~15 min idle; first load takes up to a minute)
 
 The demo account (`/demo`) is seeded example data and is strictly read-only.
