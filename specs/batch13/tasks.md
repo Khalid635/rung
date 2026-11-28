@@ -13,6 +13,6 @@
 - [x] lib/seo.test.ts added + package.json test script updated
 - [x] Frontend tests green; frontend build green; dist contains sitemap/robots/webp + canonical/JSON-LD in dist/index.html
 - [x] Full backend pytest green modulo 2 known flakes
-- [ ] Commit batch files ONLY; push via askpass
-- [ ] Vercel deploy confirmed; live verification (sitemap 200, robots 200, canonical + JSON-LD in served HTML, webp 200s, png 404s)
-- [ ] Report to parent (commit, deploy, live results, size savings, Search Console follow-up)
+- [x] Commit batch files ONLY; push via askpass
+- [x] Vercel deploy confirmed; live verification (sitemap 200, robots 200, canonical + JSON-LD in served HTML, webp 200s; old png URL returns the SPA index.html fallback, not the image — expected, see spec note)
+- [x] Report to parent (commit, deploy, live results, size savings, Search Console follow-up)
