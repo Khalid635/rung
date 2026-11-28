@@ -91,7 +91,10 @@ export function formatWhy(why: WhyInfo, t: Dict): string {
       s = t.whyWeakWrong(why.tag ?? '', why.avg_wrong_attempts ?? 0, why.problem_rating);
       break;
     default:
-      s = t.whyNearRating(why.user_rating, why.problem_rating);
+      // Batch 11: never present the 1200 fallback as the user's own rating.
+      s = why.assumed
+        ? t.whyNearRatingAssumed(why.user_rating, why.problem_rating)
+        : t.whyNearRating(why.user_rating, why.problem_rating);
   }
   return s;
 }

@@ -351,7 +351,9 @@ export const bn: Dict = {
     `${tag}-তে গড়ে ${avg}টি ভুল attempt — ${rating} rating-এর এই প্রবলেমটা এর ভালো প্র্যাকটিস।`,
   whyNearRating: (userRating, rating) =>
     `তোমার rating ${userRating}-এর কাছাকাছি — ${rating} rating, তোমার ব্যান্ডের ভেতরেই।`,
-  recScore: (s: number) => `স্কোর ${s}/100`,
+  whyNearRatingAssumed: (userRating, rating) =>
+    `তুমি এখনো unrated, তাই ${userRating} ধরে নিয়ে শুরু করা হয়েছে — ${rating} rating, সেই ব্যান্ডের ভেতরেই।`,
+  recScore: (s: number) => `ম্যাচ ${s}/100`,
   predSolvable: (pct: number) => `এটা সলভ করার সম্ভাবনা ~${pct}%`,
   predTitle: 'প্রেডিকশন কীভাবে কাজ করে',
   predSettingsTitle: 'প্রেডিকশন মডেল',

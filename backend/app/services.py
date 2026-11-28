@@ -267,6 +267,10 @@ def recommend(db: Session, user: User, problems: list[dict], limit: int = 12,
     weak = {t["tag"]: t for t in weak_tags(db, user.id)}
     stats = {t["tag"]: t for t in tag_stats(db, user.id)}
     rating = user.current_rating or 1200
+    # Batch 11: an unrated user has no rating of their own -- 1200 is an
+    # assumed starting point, never presented as their rating. The `why`
+    # payload carries that so the frontend can say so.
+    assumed = user.current_rating is None
     lo = min_rating if min_rating is not None else rating
     hi = max_rating if max_rating is not None else rating + 200
     excluded = {
@@ -322,6 +326,8 @@ def recommend(db: Session, user: User, problems: list[dict], limit: int = 12,
         else:
             why = {"kind": "near_rating", "user_rating": rating,
                    "problem_rating": pr}
+        if assumed:
+            why["assumed"] = True
         scored.append((score, {
             "contest_id": p["contestId"], "index": p["index"], "name": p["name"],
             "rating": pr, "tags": tags, "why": why, "score": score,
@@ -1167,7 +1173,9 @@ def weekly_report(db: Session, user_id: int) -> dict:
     )[:5]
     archive = [
         {"week_start": r.week_start.isoformat(), "solved": r.solved,
-         "attempted": r.attempted, "tag_acceptance": r.tag_acceptance or {}}
+         "attempted": r.attempted,
+         "acceptance": round(r.solved / r.attempted, 2) if r.attempted else 0.0,
+         "tag_acceptance": r.tag_acceptance or {}}
         for r in db.query(WeeklyReport).filter(WeeklyReport.user_id == user_id)
         .order_by(WeeklyReport.week_start.desc()).limit(8).all()
     ]

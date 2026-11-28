@@ -15,6 +15,7 @@ import type { Theme } from '../hooks/useTheme';
 import { formatDateTime, LanguageToggle, useLanguage } from '../i18n';
 import { HandleConnect } from './Auth';
 import { Button, Card, EmptyState, Input, Skeleton } from '../components/ui';
+import { ColdStartBanner } from '../components/layout';
 
 function downloadJson(filename: string, data: unknown) {
   const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
@@ -58,6 +59,15 @@ export default function Settings({
     queryFn: demo ? api.demoSettings : api.settings,
     staleTime: 30_000,
   });
+
+  /* Batch 11: a slow settings load used to look like two blank panels.
+     Say so after 1.5s, same pattern as the Dashboard. */
+  const [showColdStart, setShowColdStart] = useState(false);
+  useEffect(() => {
+    if (!query.isPending) return;
+    const tt = setTimeout(() => setShowColdStart(true), 1500);
+    return () => clearTimeout(tt);
+  }, [query.isPending]);
 
   useEffect(() => {
     if (query.data) setGoalInput(String(query.data.weekly_goal));
@@ -204,10 +214,13 @@ export default function Settings({
 
   if (query.isPending) {
     return (
-      <div className="page-enter flex flex-col gap-4">
-        <Skeleton className="h-[200px] w-full" />
-        <Skeleton className="h-[160px] w-full" />
-      </div>
+      <>
+        {showColdStart && <ColdStartBanner />}
+        <div className="page-enter flex flex-col gap-4">
+          <Skeleton className="h-[200px] w-full" />
+          <Skeleton className="h-[160px] w-full" />
+        </div>
+      </>
     );
   }
 

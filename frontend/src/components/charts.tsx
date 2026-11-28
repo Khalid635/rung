@@ -21,6 +21,7 @@ import {
 } from 'recharts';
 import type { CumulativePoint, HeatDay, RatingPoint, TagStrength } from '../api/types';
 import { useLanguage } from '../i18n';
+import { selectTopicBars } from '../lib/topicBars';
 
 /* Rank bands for the rating chart background (6% opacity). */
 const BANDS = [
@@ -159,7 +160,8 @@ export function RatingChart({ data, range = 'day' }: { data: RatingPoint[]; rang
 
 export function TopicRadar({ tags }: { tags: TagStrength[] }) {
   const { t } = useLanguage();
-  const top = useMemo(() => [...tags].sort((a, b) => b.attempted - a.attempted).slice(0, 8), [tags]);
+  // Batch 11: every tag is shown (no top-8 slice -- it dropped tags).
+  const top = useMemo(() => selectTopicBars(tags), [tags]);
   if (top.length === 0) {
     return (
       <p className="py-8 text-center text-sm text-muted">
@@ -171,7 +173,7 @@ export function TopicRadar({ tags }: { tags: TagStrength[] }) {
   if (top.length > 6) {
     // More than 6 tags: horizontal bars read better than a crowded radar.
     return (
-      <div className="h-64 w-full min-w-0" role="img" aria-label="Topic acceptance bar chart">
+      <div className="w-full min-w-0" style={{ height: Math.max(256, top.length * 30) }} role="img" aria-label="Topic acceptance bar chart">
         <ResponsiveContainer width="100%" height="100%">
           <BarChart data={data} layout="vertical" margin={{ top: 0, right: 16, bottom: 0, left: 8 }}>
             <CartesianGrid stroke="var(--border)" strokeDasharray="3 3" horizontal={false} />

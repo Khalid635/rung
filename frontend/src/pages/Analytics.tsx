@@ -464,7 +464,7 @@ export default function Analytics({ demo = false }: { demo?: boolean }) {
           />
         ) : (
           <div className="flex flex-col gap-3">
-            {d.contests.slice(0, 8).map((c) => (
+            {d.contests.map((c) => (
               <div
                 key={c.contest_id}
                 className="flex flex-col gap-2 rounded-lg border border-border bg-bg p-4 sm:flex-row sm:items-center sm:justify-between"

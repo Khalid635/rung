@@ -360,7 +360,9 @@ export const en: Dict = {
     `You average ${avg} wrong attempts on ${tag} — this ${rating}-rated problem is good practice for it.`,
   whyNearRating: (userRating, rating) =>
     `Near your rating of ${userRating} — rated ${rating}, right in your band.`,
-  recScore: (s: number) => `Score ${s}/100`,
+  whyNearRatingAssumed: (userRating, rating) =>
+    `Near the assumed starting rating of ${userRating} — you're unrated yet, so picks start here. Rated ${rating}, right in that band.`,
+  recScore: (s: number) => `Match ${s}/100`,
   predSolvable: (pct: number) => `~${pct}% chance you solve this`,
   predTitle: 'How predictions work',
   predSettingsTitle: 'Prediction model',

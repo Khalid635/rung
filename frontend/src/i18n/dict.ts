@@ -13,6 +13,8 @@ export interface WhyInfo {
   avg_wrong_attempts?: number;
   problem_rating: number;
   user_rating: number;
+  /** Batch 11: true when the rating is the 1200 fallback for an unrated user. */
+  assumed?: boolean;
   demo_out_of_band?: boolean;
 }
 
@@ -334,6 +336,7 @@ export interface Dict {
   whyWeakAcceptance: (tag: string, pct: number, rating: number) => string;
   whyWeakWrong: (tag: string, avg: number, rating: number) => string;
   whyNearRating: (userRating: number, rating: number) => string;
+  whyNearRatingAssumed: (userRating: number, rating: number) => string;
   recScore: (s: number) => string;
   // Phase 3 — ML solvability prediction
   predSolvable: (pct: number) => string;
