@@ -91,22 +91,58 @@ export async function ensureCsrf(force = false): Promise<string> {
 /* Single-flight refresh: concurrent 401s share one refresh call.
    Cookie-based (Batch 6, N4): the refresh token travels in the
    cp_refresh cookie, never in a body. Refresh is a mutation, so it
-   carries the CSRF header too. */
+   carries the CSRF header too.
+   Batch 10: the refresh is retried once after a short delay — Render's
+   free tier sleeps after ~15 min idle, and the first refresh after a
+   cold start can fail while the backend wakes (~50s); dropping the
+   user to the login page on the first failure is what killed sessions.
+   The retry composes with the backend grace window: if the first
+   attempt rotated server-side but its response was lost, the retry
+   presents the old cookie and the grace window mints a fresh pair. */
 let refreshPromise: Promise<boolean> | null = null;
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+async function postRefresh(csrf: string): Promise<Response> {
+  return fetch(`${BASE}${V1}/auth/refresh`, {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
+  });
+}
+
+/* One refresh attempt. On a 403 csrf_check_failed the CSRF token
+   rotated (e.g. login in another tab) — force-refetch it once and
+   retry, matching the retry the request() wrapper already does for
+   regular requests. */
+async function tryRefreshOnce(csrfRetried: boolean): Promise<boolean> {
+  try {
+    const res = await postRefresh(await ensureCsrf());
+    if (res.ok) return true;
+    if (res.status === 403 && !csrfRetried) {
+      let detail: string | undefined;
+      try {
+        detail = ((await res.json()) as { detail?: string }).detail;
+      } catch {
+        detail = undefined;
+      }
+      if (detail === 'csrf_check_failed') {
+        return (await postRefresh(await ensureCsrf(true))).ok;
+      }
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
 
 async function tryRefresh(): Promise<boolean> {
   if (!refreshPromise) {
     refreshPromise = (async () => {
       try {
-        const token = await ensureCsrf();
-        const res = await fetch(`${BASE}${V1}/auth/refresh`, {
-          method: 'POST',
-          credentials: 'include',
-          headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': token },
-        });
-        return res.ok;
-      } catch {
-        return false;
+        if (await tryRefreshOnce(false)) return true;
+        await sleep(1500);
+        return await tryRefreshOnce(false);
       } finally {
         refreshPromise = null;
       }

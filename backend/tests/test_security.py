@@ -12,8 +12,10 @@ F10 request body size limit (413).
 Runs against a throwaway SQLite DB (TEST_DATABASE_URL). CF calls are
 monkeypatched — no network is touched.
 """
+import hashlib
 import os
 import sys
+from datetime import datetime, timedelta
 
 import secrets
 
@@ -68,6 +70,19 @@ def _tokens(user_id):
         return auth.issue_tokens(session, user_id)
     finally:
         session.close()
+
+
+def _age_revoked_token(db, raw):
+    """Backdates a rotated token's revoked_at past the Batch 10 grace
+    window, so a replay hits the theft path instead of the grace."""
+    db.expire_all()
+    token_hash = hashlib.sha256(raw.encode("utf-8")).hexdigest()
+    row = db.query(models.RefreshToken).filter_by(
+        token_hash=token_hash).first()
+    assert row is not None and row.revoked_at is not None
+    row.revoked_at = datetime.utcnow() - timedelta(
+        seconds=auth.REFRESH_GRACE_SECONDS + 60)
+    db.commit()
 
 
 ORIGIN = "http://localhost:5173"
@@ -234,8 +249,15 @@ def test_f4_refresh_reuse_revokes_family(client, db):
     assert res.status_code == 200
     assert res.cookies.get("cp_access")
     new_refresh = res.cookies["cp_refresh"]
-    # Replaying the OLD (rotated) token -> 401, and the family dies:
-    # the NEW token no longer refreshes either.
+    # Batch 10: replaying the OLD (rotated) token inside the 60s grace
+    # window is a benign race (second tab / lost rotation response) ->
+    # 200, family intact.
+    res = client.post("/api/v1/auth/refresh",
+                      headers=_refresh_headers(tokens["refresh_token"]))
+    assert res.status_code == 200
+    # Replaying the OLD token AFTER the window is still theft -> 401,
+    # and the family dies: the NEW token no longer refreshes either.
+    _age_revoked_token(db, tokens["refresh_token"])
     res = client.post("/api/v1/auth/refresh",
                       headers=_refresh_headers(tokens["refresh_token"]))
     assert res.status_code == 401

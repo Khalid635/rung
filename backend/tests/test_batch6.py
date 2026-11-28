@@ -7,12 +7,14 @@ Runs against a throwaway SQLite DB (TEST_DATABASE_URL). CF calls are
 monkeypatched — no network is touched.
 """
 import asyncio
+import hashlib
 import json
 import logging
 import os
 import re
 import secrets
 import sys
+from datetime import datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
@@ -80,6 +82,19 @@ def _tokens(user_id):
         return auth.issue_tokens(session, user_id)
     finally:
         session.close()
+
+
+def _age_revoked_token(db, raw):
+    """Backdates a rotated token's revoked_at past the Batch 10 grace
+    window, so a replay hits the theft path instead of the grace."""
+    db.expire_all()
+    token_hash = hashlib.sha256(raw.encode("utf-8")).hexdigest()
+    row = db.query(models.RefreshToken).filter_by(
+        token_hash=token_hash).first()
+    assert row is not None and row.revoked_at is not None
+    row.revoked_at = datetime.utcnow() - timedelta(
+        seconds=auth.REFRESH_GRACE_SECONDS + 60)
+    db.commit()
 
 
 def _csrf_token():
@@ -476,6 +491,15 @@ def test_audit_refresh_reuse(client, db, caplog):
     assert res.status_code == 200
     new_refresh = res.cookies["cp_refresh"]
     assert new_refresh != tokens["refresh_token"]
+    # Batch 10: an immediate replay is a grace-window race, not reuse.
+    res = client.post("/api/v1/auth/refresh",
+                      headers=_refresh_headers(tokens["refresh_token"]))
+    assert res.status_code == 200
+    grace = _audit_events(caplog, "auth.refresh_grace")
+    assert grace, "no refresh_grace event"
+    assert grace[-1]["user_id"] == user.id
+    # After the window the same replay IS reuse -> 401 + audit event.
+    _age_revoked_token(db, tokens["refresh_token"])
     res = client.post("/api/v1/auth/refresh",
                       headers=_refresh_headers(tokens["refresh_token"]))
     assert res.status_code == 401

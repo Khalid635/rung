@@ -62,6 +62,19 @@ ACCESS_COOKIE = _cookie_name("cp_access")
 REFRESH_COOKIE = _cookie_name("cp_refresh")
 CSRF_COOKIE = _cookie_name("cp_csrf")
 
+# Batch 10: grace window for refresh-token rotation races. Two benign
+# events present an already-rotated token: (1) two tabs/devices
+# refreshing at the same time with the same token -- the loser hits the
+# reuse path; (2) a reload during Render's ~50s cold start loses the
+# response (with the new cookies) after the server already rotated, so
+# the next boot presents the old token. With zero grace both killed the
+# whole token family and forced a fresh login. A token revoked within
+# this window is treated as a benign race, not theft.
+# Tradeoff: a stolen token stays usable for at most this many seconds
+# after a legitimate rotation; reuse after the window still revokes
+# the whole family.
+REFRESH_GRACE_SECONDS = 60
+
 _ph = PasswordHasher()
 
 # A fixed Argon2 hash of a password nobody knows: verified when the
@@ -149,10 +162,18 @@ def refresh_tokens(db: Session, raw: str) -> tuple[dict, int] | None:
 
     Batch 1 / audit F4 — reuse detection: the rotation is one atomic
     UPDATE ... WHERE revoked_at IS NULL, so two concurrent refreshes
-    with the same token cannot both succeed. Presenting a token that
-    was already rotated (revoked, not yet expired) is treated as theft:
-    the whole token family is revoked, so the attacker's rotated copy
-    dies too, and the user must log in again."""
+    with the same token cannot both succeed.
+
+    Batch 10 — grace window: presenting a token that was rotated
+    within REFRESH_GRACE_SECONDS is a benign race (second tab, or a
+    reload that lost the rotation response during the Render cold
+    start), NOT theft — a fresh pair is minted. The grace applies only
+    while the rotation's replacement token is still live; after a
+    family revoke there is no live token, so a replay stays dead and
+    cannot resurrect the family. Only a token revoked MORE than the
+    window ago (still unexpired) is treated as theft: the whole token
+    family is revoked, so the attacker's rotated copy dies too, and
+    the user must log in again."""
     token_hash = hashlib.sha256(raw.encode("utf-8")).hexdigest()
     now = datetime.utcnow()
     # Batch 7 (RLS): the token hash IS the credential here -- no user is
@@ -174,11 +195,28 @@ def refresh_tokens(db: Session, raw: str) -> tuple[dict, int] | None:
     db.commit()
     if rotated:
         return issue_tokens(db, row.user_id), row.user_id
-    # No live token matched. If the token exists and was revoked while
-    # still unexpired, it was replayed after rotation -> revoke family.
+    # No live token matched. Re-fetch: the token may have been rotated
+    # moments ago by a twin request, or by a request whose response was
+    # lost (reload during the Render cold start) — see the Batch 10
+    # note in the docstring above.
     row = db.query(RefreshToken).filter_by(token_hash=token_hash).first()
     if row is not None and row.revoked_at is not None and row.expires_at > now:
-        # Batch 6, #8: a rotated token presented again is token theft.
+        if (now - row.revoked_at).total_seconds() <= REFRESH_GRACE_SECONDS:
+            # Grace applies to a ROTATION only: the replacement token
+            # must still be live. After a family revoke (theft response,
+            # logout-all, password reset) no live token remains, so a
+            # replay must stay dead — otherwise the grace would
+            # resurrect a revoked family.
+            live = db.query(RefreshToken).filter(
+                RefreshToken.user_id == row.user_id,
+                RefreshToken.revoked_at.is_(None),
+                RefreshToken.expires_at > now,
+            ).first()
+            if live is not None:
+                audit.log("auth.refresh_grace", user_id=row.user_id)
+                return issue_tokens(db, row.user_id), row.user_id
+        # Batch 6, #8: a rotated token presented again after the grace
+        # window is token theft.
         audit.log("auth.refresh_reused", user_id=row.user_id)
         revoke_all_refresh_tokens(db, row.user_id)
     return None
