@@ -272,14 +272,17 @@ export const api = {
     request<{ enabled: boolean; backup_codes_remaining: number }>(
       `${V1}/auth/2fa/status`,
     ),
-  totpSetup: () =>
+  /* Batch 9, M1: setup + enable both need the current password — a
+     stolen access token alone must not enroll a second factor. */
+  totpSetup: (password: string) =>
     request<{ secret: string; otpauth_uri: string }>(`${V1}/auth/2fa/setup`, {
       method: 'POST',
+      body: JSON.stringify({ password }),
     }),
-  totpEnable: (code: string) =>
+  totpEnable: (code: string, password: string) =>
     request<{ ok: boolean; backup_codes: string[] }>(`${V1}/auth/2fa/enable`, {
       method: 'POST',
-      body: JSON.stringify({ code }),
+      body: JSON.stringify({ code, password }),
     }),
   totpDisable: (password: string) =>
     request<{ ok: boolean }>(`${V1}/auth/2fa/disable`, {

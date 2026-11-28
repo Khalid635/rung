@@ -23,6 +23,7 @@ that lives inside the FastAPI process:
   and weekly_reports are rebuilt from the submission table.
 """
 import asyncio
+import logging
 import uuid
 from collections import defaultdict
 from datetime import datetime, timedelta
@@ -43,6 +44,13 @@ from .models import (
     User,
     WeeklyReport,
 )
+
+logger = logging.getLogger(__name__)
+
+# Batch 9, L3: the message a failed sync shows the user. The raw
+# exception text stays in the server log only — it can carry SQL
+# fragments and internal detail.
+_SYNC_ERROR_MESSAGE = "Sync failed \u2014 please retry"
 
 WORKER_ID = uuid.uuid4().hex[:12]
 
@@ -313,17 +321,20 @@ async def run_sync(db: Session, user: User, job: SyncJob) -> None:
         job.lease_owner = None
         job.lease_expires_at = None
         db.commit()
-    except CFError as exc:
+    except CFError:
         # Checkpoint is already committed — the next run resumes from it.
+        # Batch 9, L3: the exception text stays in the server log only.
+        logger.exception("Sync job %s failed (CFError)", job.id)
         job.status = "failed"
-        job.error = str(exc)
+        job.error = _SYNC_ERROR_MESSAGE
         job.lease_owner = None
         job.lease_expires_at = None
         db.commit()
-    except Exception as exc:  # never crash the worker silently
+    except Exception:  # never crash the worker silently
         db.rollback()
+        logger.exception("Sync job %s failed (unexpected error)", job.id)
         job.status = "failed"
-        job.error = f"Unexpected error: {exc}"
+        job.error = _SYNC_ERROR_MESSAGE
         job.lease_owner = None
         job.lease_expires_at = None
         db.commit()

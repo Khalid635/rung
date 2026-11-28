@@ -312,17 +312,21 @@ def test_f6_totp_setup_login_and_backup_codes(client, db):
 
     user = _user(db)
     headers, _ = _auth_headers(user.id)
-    res = client.post("/api/v1/auth/2fa/setup", headers=headers)
+    # Batch 9, M1: setup needs the current password now.
+    res = client.post("/api/v1/auth/2fa/setup",
+                      json={"password": "secret123"}, headers=headers)
     assert res.status_code == 200
     secret = res.json()["secret"]
     assert res.json()["otpauth_uri"].startswith("otpauth://totp/")
     # Wrong code cannot enable 2FA.
-    res = client.post("/api/v1/auth/2fa/enable", json={"code": "000000"},
+    res = client.post("/api/v1/auth/2fa/enable",
+                      json={"code": "000000", "password": "secret123"},
                       headers=headers)
     assert res.status_code == 400
     # Right code enables it and returns 10 backup codes, once.
     code = pyotp.TOTP(secret).now()
-    res = client.post("/api/v1/auth/2fa/enable", json={"code": code},
+    res = client.post("/api/v1/auth/2fa/enable",
+                      json={"code": code, "password": "secret123"},
                       headers=headers)
     assert res.status_code == 200
     backup_codes = res.json()["backup_codes"]
@@ -406,7 +410,10 @@ def test_f8_security_headers(client):
     assert res.status_code == 200
     assert res.headers["X-Frame-Options"] == "DENY"
     assert res.headers["X-Content-Type-Options"] == "nosniff"
-    assert res.headers["Referrer-Policy"] == "no-referrer"
+    # Batch 9, L6: policy changed from no-referrer to the
+    # modern-web-guidance default strict-origin-when-cross-origin.
+    assert res.headers["Referrer-Policy"] == \
+        "strict-origin-when-cross-origin"
 
 
 def test_f9_ml_status_scoped_to_caller(client, db, monkeypatch):

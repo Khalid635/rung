@@ -137,8 +137,10 @@ export default function Settings({
     staleTime: 30_000,
   });
 
+  /* Batch 9, M1: the password is held in totpPassword for the
+     setup -> enable flow (memory only) and cleared on enable / cancel. */
   const totpSetupMutation = useMutation({
-    mutationFn: api.totpSetup,
+    mutationFn: () => api.totpSetup(totpPassword),
     onSuccess: (data) => {
       setTotpSetup(data);
       setBackupCodes(null);
@@ -150,11 +152,12 @@ export default function Settings({
   });
 
   const totpEnableMutation = useMutation({
-    mutationFn: () => api.totpEnable(totpCode.trim()),
+    mutationFn: () => api.totpEnable(totpCode.trim(), totpPassword),
     onSuccess: (data) => {
       setBackupCodes(data.backup_codes);
       setTotpSetup(null);
       setTotpCode('');
+      setTotpPassword('');
       toast(t.totpEnabled);
       void qc.invalidateQueries({ queryKey: ['settings'] });
       void qc.invalidateQueries({ queryKey: ['totp-status'] });
@@ -418,24 +421,42 @@ export default function Settings({
                     />
                     <Button
                       loading={totpEnableMutation.isPending}
-                      disabled={totpCode.trim().length !== 6}
+                      disabled={totpCode.trim().length !== 6 || !totpPassword}
                       onClick={() => totpEnableMutation.mutate()}
                     >
                       {t.totpEnableBtn}
                     </Button>
                   </div>
-                  <Button variant="ghost" onClick={() => setTotpSetup(null)}>
+                  <Button
+                    variant="ghost"
+                    onClick={() => {
+                      setTotpSetup(null);
+                      setTotpPassword('');
+                    }}
+                  >
                     {t.undo}
                   </Button>
                 </div>
               ) : (
-                <Button
-                  variant="secondary"
-                  loading={totpSetupMutation.isPending}
-                  onClick={() => totpSetupMutation.mutate()}
-                >
-                  <ShieldCheck size={14} aria-hidden /> {t.totpSetupTitle}
-                </Button>
+                <div className="flex flex-col gap-2">
+                  <label className="flex flex-col gap-1 text-xs text-muted">
+                    {t.passwordConfirmLabel}
+                    <Input
+                      type="password"
+                      value={totpPassword}
+                      onChange={(e) => setTotpPassword(e.target.value)}
+                      autoComplete="current-password"
+                    />
+                  </label>
+                  <Button
+                    variant="secondary"
+                    loading={totpSetupMutation.isPending}
+                    disabled={!totpPassword}
+                    onClick={() => totpSetupMutation.mutate()}
+                  >
+                    <ShieldCheck size={14} aria-hidden /> {t.totpSetupTitle}
+                  </Button>
+                </div>
               )}
             </div>
           )}

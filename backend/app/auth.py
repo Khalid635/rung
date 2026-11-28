@@ -4,12 +4,15 @@ rotating, revocable refresh tokens (blueprint §11).
 Batch 6, N4 (arena winner a005): tokens live in HttpOnly cookies, never
 in localStorage or any JS-readable store.
 
-- Access token: 15 minutes, claim type="access", cookie cp_access.
+- Access token: 15 minutes, claim type="access", cookie __Secure-cp_access
+  in production (plain cp_access in dev — see _cookie_name).
 - Refresh token: opaque random string, 7 days, SHA-256 hash stored in
-  refresh_tokens, cookie cp_refresh path-scoped to /api/v1/auth (only
+  refresh_tokens, cookie __Secure-cp_refresh in production, path-scoped
+  to /api/v1/auth (only
   the refresh/logout endpoints need it). Refresh rotates (old token
   revoked, new one issued).
-- CSRF token: random 32-byte value, cookie cp_csrf (HttpOnly — the
+- CSRF token: random 32-byte value, cookie __Secure-cp_csrf in
+  production (HttpOnly — the
   frontend reads it from the GET /auth/csrf JSON body, never from
   document.cookie, because cross-site JS cannot read a cookie set for
   another origin). Double-submit + Origin check on every mutation
@@ -46,9 +49,18 @@ from .config import (
 from .db import get_db, set_rls_user
 from .models import RefreshToken, User
 
-ACCESS_COOKIE = "cp_access"
-REFRESH_COOKIE = "cp_refresh"
-CSRF_COOKIE = "cp_csrf"
+# Batch 9, L6: the __Secure- prefix (modern-web-guidance security
+# guide) applies in production only — it requires the Secure
+# attribute, and dev is plain HTTP (COOKIE_SECURE is False there),
+# so a prefixed cookie would be rejected by browsers in dev. Prod
+# sets Secure already, so the prefix requirements are met there.
+def _cookie_name(base: str) -> str:
+    return f"__Secure-{base}" if COOKIE_SECURE else base
+
+
+ACCESS_COOKIE = _cookie_name("cp_access")
+REFRESH_COOKIE = _cookie_name("cp_refresh")
+CSRF_COOKIE = _cookie_name("cp_csrf")
 
 _ph = PasswordHasher()
 

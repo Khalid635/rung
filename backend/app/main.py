@@ -70,9 +70,11 @@ from .config import (
 )
 from .db import SessionLocal, get_db, set_rls_user
 from .models import (
-    BackupCode, CfAccount, DailyStat, EmailVerification, HandleVerification,
-    PasswordResetToken, Problem, ProblemNote, ProblemPreference, RatingHistory, RefreshToken,
-    Revision, Submission, SyncJob, TotpSecret, User, WeeklyReport,
+    AiHint, BackupCode, CfAccount, DailyStat, EmailVerification,
+    HandleVerification, HintUsage, PasswordResetToken, PostmortemAnalysis,
+    PostmortemUsage, Problem, ProblemNote, ProblemPreference, RatingHistory,
+    RefreshToken, Revision, Submission, SyncJob, TotpSecret, User,
+    WeeklyReport,
 )
 
 V1 = "/api/v1"
@@ -151,30 +153,89 @@ async def _security_headers(request: Request, call_next):
     response = await call_next(request)
     response.headers["X-Frame-Options"] = "DENY"  # no clickjacking
     response.headers["X-Content-Type-Options"] = "nosniff"
-    response.headers["Referrer-Policy"] = "no-referrer"
-    response.headers["Cross-Origin-Opener-Policy"] = "same-origin"
+    # Batch 9, L6: companion headers (modern-web-guidance security guide).
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    response.headers["Cross-Origin-Opener-Policy"] = "same-origin-allow-popups"
     response.headers["Permissions-Policy"] = (
         "camera=(), microphone=(), geolocation=()")
     # Hardening H5: HSTS (Render serves HTTPS only; browsers ignore this
-    # on plain-HTTP dev) and CSP frame-ancestors (the API returns JSON, so
-    # no broader CSP is needed — this just forbids framing).
+    # on plain-HTTP dev). The CSP is the full companion set in production
+    # (the API returns JSON and the frontend has zero external resources,
+    # so script-src 'self' is safe there). Dev keeps frame-ancestors
+    # only — /docs + /redoc load CDN scripts and would break under
+    # script-src 'self'.
     response.headers["Strict-Transport-Security"] = (
         "max-age=63072000; includeSubDomains")
-    response.headers["Content-Security-Policy"] = "frame-ancestors 'none'"
+    response.headers["Content-Security-Policy"] = (
+        "script-src 'self'; object-src 'none'; base-uri 'none'; "
+        "frame-ancestors 'none'") if IS_PROD else "frame-ancestors 'none'"
     return response
 
 
-@app.middleware("http")
-async def _body_size_limit(request: Request, call_next):
-    length = request.headers.get("content-length")
-    try:
-        size = int(length) if length is not None else 0
-    except ValueError:
-        size = 0
-    if size > MAX_BODY_BYTES:
-        return JSONResponse({"detail": "Request body too large"},
-                            status_code=413)
-    return await call_next(request)
+class _BodySizeLimitMiddleware:
+    """Enforces MAX_BODY_BYTES on the body actually read — including
+    chunked transfer encoding, which has no Content-Length (Batch 9,
+    L1; residual F10 gap). Buffers the body (bounded by the cap),
+    answers 413 before the app ever runs when it is over the cap, and
+    replays the buffered body downstream. No endpoint streams request
+    bodies (JSON API only), so buffering is safe."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        headers = {k.decode("latin-1").lower(): v.decode("latin-1")
+                   for k, v in scope.get("headers", [])}
+        declared = 0
+        if "content-length" in headers:
+            try:
+                declared = int(headers["content-length"])
+            except ValueError:
+                declared = 0
+        if declared > MAX_BODY_BYTES:
+            response = JSONResponse({"detail": "Request body too large"},
+                                    status_code=413)
+            await response(scope, receive, send)
+            return
+        messages = []
+        total = 0
+        while True:
+            message = await receive()
+            messages.append(message)
+            if message["type"] == "http.request":
+                total += len(message.get("body", b""))
+                if total > MAX_BODY_BYTES:
+                    response = JSONResponse(
+                        {"detail": "Request body too large"}, status_code=413)
+                    await response(scope, receive, send)
+                    return
+            if message["type"] != "http.request" or not message.get(
+                    "more_body", False):
+                break
+        it = iter(messages)
+
+        async def replay():
+            try:
+                return next(it)
+            except StopIteration:
+                # The buffered body is fully replayed. Do NOT invent
+                # further http.request messages: Starlette's
+                # BaseHTTPMiddleware waits on a real http.disconnect
+                # here (its StreamingResponse disconnect listener),
+                # and a synthetic http.request makes it raise
+                # "Unexpected message received" and cancel the stream
+                # (this killed the SSE sync stream in testing). After
+                # the body, only a real disconnect can arrive, so wait
+                # on the original channel.
+                return await receive()
+
+        await self.app(scope, replay, send)
+
+
+app.add_middleware(_BodySizeLimitMiddleware)
 
 
 # ---------- Batch 6, N4: CSRF protection (arena winner a005 + a003) -------
@@ -268,6 +329,7 @@ class TotpVerifyIn(BaseModel):
 
 class TotpEnableIn(BaseModel):
     code: str = Field(min_length=6, max_length=6, pattern=r"^\d{6}$")
+    password: str = Field(min_length=1, max_length=128)
 
 
 class PasswordIn(BaseModel):
@@ -458,6 +520,12 @@ def register(body: RegisterIn, db: Session = Depends(get_db)):
     if existing is not None:
         if not existing.email_verified:
             _issue_email_code(db, existing)
+        else:
+            # Batch 9, L2: the verified-existing path used to return
+            # immediately while a new email pays a full Argon2 hash —
+            # a timing oracle for account enumeration (residual F7).
+            # Burn the same Argon2 time so both paths cost the same.
+            verify_password_dummy(body.password)
         return {"email": body.email, "verification_required": True,
                 "message": _REGISTER_MESSAGE}
     user = User(email=body.email, password_hash=hash_password(body.password))
@@ -749,6 +817,8 @@ def logout(request: Request, response: Response, db: Session = Depends(get_db)):
     if not raw or not revoke_refresh_token(db, raw):
         raise HTTPException(401, "Invalid refresh token")
     clear_auth_cookies(response)
+    # Batch 9, L6: Clear-Site-Data on logout (companion header).
+    response.headers["Clear-Site-Data"] = '"cookies", "storage", "cache"'
     return {"ok": True}
 
 
@@ -756,6 +826,8 @@ def logout(request: Request, response: Response, db: Session = Depends(get_db)):
 def logout_all(response: Response, user: User = Depends(get_current_user),
                db: Session = Depends(get_db)):
     clear_auth_cookies(response)
+    # Batch 9, L6: Clear-Site-Data on logout (companion header).
+    response.headers["Clear-Site-Data"] = '"cookies", "storage", "cache"'
     return {"ok": True, "revoked": revoke_all_refresh_tokens(db, user.id)}
 
 
@@ -767,10 +839,15 @@ def totp_status(user: User = Depends(get_current_user), db: Session = Depends(ge
 
 
 @app.post(f"{V1}/auth/2fa/setup")
-def totp_setup(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+def totp_setup(body: PasswordIn, user: User = Depends(get_current_user),
+               db: Session = Depends(get_db)):
     """Step 1 of enabling 2FA: creates a fresh TOTP secret (encrypted
     at rest) and returns it with the otpauth:// URI — the frontend
-    renders it as a QR code and shows the secret for manual entry."""
+    renders it as a QR code and shows the secret for manual entry.
+    Batch 9, M1: needs the current password, like disable — a stolen
+    access token alone must not be able to enroll a second factor."""
+    if not verify_password(body.password, user.password_hash):
+        raise HTTPException(401, "Wrong password")
     if user.totp_enabled:
         raise HTTPException(400, "Two-factor authentication is already enabled")
     secret = totp.generate_secret()
@@ -789,7 +866,11 @@ def totp_setup(user: User = Depends(get_current_user), db: Session = Depends(get
 def totp_enable(body: TotpEnableIn, user: User = Depends(get_current_user),
                 db: Session = Depends(get_db)):
     """Step 2: confirms the authenticator code, then enables 2FA and
-    issues 10 single-use backup codes — shown once, never again."""
+    issues 10 single-use backup codes — shown once, never again.
+    Batch 9, M1: needs the current password, like disable — a stolen
+    access token alone must not be able to enroll a second factor."""
+    if not verify_password(body.password, user.password_hash):
+        raise HTTPException(401, "Wrong password")
     if user.totp_enabled:
         raise HTTPException(400, "Two-factor authentication is already enabled")
     row = db.query(TotpSecret).filter_by(user_id=user.id).first()
@@ -1668,12 +1749,14 @@ def public_profile(handle: str, request: Request, db: Session = Depends(get_db))
 
 
 @app.delete(f"{V1}/auth/account")
-def delete_account(body: PasswordIn, user: User = Depends(get_current_user),
+def delete_account(response: Response, body: PasswordIn,
+                   user: User = Depends(get_current_user),
                    db: Session = Depends(get_db)):
     """Deletes the account and everything attached to it. Child rows are
     deleted explicitly — SQLite does not enforce ON DELETE CASCADE unless
     foreign_keys is on, so never rely on it here. Requires the password:
-    a stolen access token alone must not be able to wipe the account."""
+    a stolen access token alone must not be able to wipe the account.
+    Batch 9, L4: the auth cookies are cleared on the response too."""
     if not verify_password(body.password, user.password_hash):
         raise HTTPException(401, "Wrong password")
     revoke_all_refresh_tokens(db, user.id)
@@ -1691,8 +1774,16 @@ def delete_account(body: PasswordIn, user: User = Depends(get_current_user),
     db.query(TotpSecret).filter_by(user_id=user.id).delete()
     db.query(BackupCode).filter_by(user_id=user.id).delete()
     db.query(HandleVerification).filter_by(user_id=user.id).delete()
+    # Batch 9, L4: the five tables the old list missed (Postgres CASCADE
+    # covers them in prod; SQLite does not enforce it).
+    db.query(PasswordResetToken).filter_by(user_id=user.id).delete()
+    db.query(AiHint).filter_by(user_id=user.id).delete()
+    db.query(HintUsage).filter_by(user_id=user.id).delete()
+    db.query(PostmortemAnalysis).filter_by(user_id=user.id).delete()
+    db.query(PostmortemUsage).filter_by(user_id=user.id).delete()
     db.delete(user)
     db.commit()
+    clear_auth_cookies(response)
     return {"ok": True}
 
 
