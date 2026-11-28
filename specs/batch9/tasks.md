@@ -60,3 +60,15 @@
 - The new frontend works fine against the old backend meanwhile (the
   old TOTP endpoints ignore the extra password field), so nothing is
   broken for users; the fixes are just not live yet.
+
+
+## Resolution: second deploy serves the new code (2026-11-28 ~23:20)
+- The docs-only follow-up commit triggered deploy
+  dep-dc5gi8mtlv9c739c8al0 (live) — live headers flipped to the new
+  values (CSP expanded, Referrer-Policy strict-origin-when-cross-origin,
+  COOP same-origin-allow-popups). The first deploy was stale; the cause
+  was never proven from the outside (build-cache staleness is the best
+  guess — no dashboard log access from here). Full live probe re-run
+  against the new deploy: 22/22 checks PASS (M1 422s, __Secure- cookies,
+  Clear-Site-Data, full TOTP login flow, delete + cookie clear, users
+  back to 1, alembic 0010). Batch 9 is DONE and LIVE.
