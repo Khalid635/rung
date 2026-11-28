@@ -137,7 +137,7 @@ def _submission(db, user_id, problem_id, verdict="WRONG_ANSWER",
 def _mock_gemini(monkeypatch, text="Look at the constraints first."):
     calls = {"n": 0}
 
-    def fake(prompt):
+    async def fake(prompt):
         calls["n"] += 1
         return text
 
@@ -216,7 +216,7 @@ def test_hints_gemini_failure_502(client, db, configured, monkeypatch):
     u = _user(db)
     _problem(db)
 
-    def boom(prompt):
+    async def boom(prompt):
         raise hints.HintError("down")
 
     monkeypatch.setattr(hints, "_call_gemini", boom)
@@ -294,7 +294,7 @@ def test_hints_language_regeneration(client, db, configured, monkeypatch):
     _problem(db)
     calls = {"n": 0}
 
-    def fake(prompt):
+    async def fake(prompt):
         calls["n"] += 1
         return "BN hint" if "Bangla" in prompt else "EN hint"
 

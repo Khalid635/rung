@@ -1,10 +1,12 @@
 """Batch 3 backtest tests (offline; no network is touched).
 
 1. ml._metrics records log-loss (Batch 3 gap: it was never computed).
-2. The by-time split is leakage-free: 157 train / 36 test rows at the
-   2026-10-01 cutoff, test rows have prev_attempts 0, labels recomputed
-   independently from the seed, and the pre-cutoff tag stats contain no
-   post-cutoff problem.
+2. The by-time split is leakage-free: train/test rows partition the
+   demo problems at the 2026-10-01 cutoff (counts drift as the
+   relative-to-today seed ages — Batch 12 made them dynamic), test
+   rows have prev_attempts 0, labels recomputed independently from
+   the seed, and the pre-cutoff tag stats contain no post-cutoff
+   problem.
 3. The backtest's rule-score reimplementation agrees exactly with
    services.recommend() on a seeded test-DB user.
 """
@@ -77,8 +79,16 @@ def test_time_aware_split_counts_and_no_leakage():
     top_tags = backtest._top_tags_for(pre)
     train, test, stats_pre, weak_pre = backtest.time_aware_rows(
         demo_subs, demo_hist, demo_rating, top_tags, cutoff)
-    assert len(train) == 157
-    assert len(test) == 36
+    # Batch 12: the demo seed is generated relative to today, so
+    # the split counts drift as days pass (157/36 on 2026-11-28,
+    # 155/38 on 2026-11-29) — assert the partition itself, not the
+    # frozen numbers: train is exactly the pre-cutoff problems,
+    # test is the rest.
+    pre_keys = {s["problem_key"] for s in demo_subs
+                if s["submitted_at"] < cutoff}
+    all_keys = {s["problem_key"] for s in demo_subs}
+    assert len(train) == len(pre_keys)
+    assert len(test) == len(all_keys) - len(pre_keys)
     train_keys = {r["key"] for r in train}
     test_keys = {r["key"] for r in test}
     assert not train_keys & test_keys

@@ -5,12 +5,18 @@ in-memory limiter is consistent with the existing CF rate limiter and
 sync lock. A multi-worker deploy would need a shared store (Redis) —
 documented here so nobody assumes this scales as-is.
 
-Rules:
-- Per account (email): 5 failed logins in 15 minutes -> locked out for
-  15 minutes (429 with Retry-After seconds).
+Rules (Batch 12, H4 — the lockout is per (account, IP) pair, not
+per account):
+- Per (email, IP) pair: 5 failed logins in 15 minutes -> that pair is
+  locked out for 15 minutes (429 with Retry-After seconds). An
+  attacker who knows an email can no longer lock the real user out
+  from another address — the victim can still sign in from their own
+  IP while the attacker's pair is locked. Lockouts are audit-logged
+  (auth.login_locked, with the attacking IP) so a targeted lockout
+  attempt is visible.
 - Per IP: 20 failed logins in 15 minutes -> 429 (stops credential
   stuffing across many accounts from one source).
-- A successful login clears the account's failure bucket.
+- A successful login clears every failure bucket for the account.
 - TOTP second-factor attempts: 5 wrong codes in 15 minutes per user.
 """
 import threading
@@ -28,8 +34,11 @@ from .config import (
 )
 
 _lock = threading.Lock()
-# email -> {"failures": [ts, ...], "locked_until": float | None}
-_account_buckets: dict[str, dict] = defaultdict(
+# (email, ip) -> {"failures": [ts, ...], "locked_until": float | None}
+# Batch 12, H4: the lockout key is the (account, IP) pair. A pair
+# that never fails is dropped again on success (record_login_success)
+# and on lock expiry, so the map stays small.
+_pair_buckets: dict[tuple[str, str], dict] = defaultdict(
     lambda: {"failures": [], "locked_until": None})
 # ip -> [ts, ...] of failures
 _ip_failures: dict[str, list] = defaultdict(list)
@@ -44,19 +53,26 @@ def _prune(bucket: list, window_s: float, now: float) -> list:
 
 
 def check_login_allowed(ip: str, email: str) -> None:
-    """Raises 429 if the account is locked out or the IP is over its
-    failure budget. Call BEFORE checking the password."""
+    """Raises 429 if this (account, IP) pair is locked out or the IP
+    is over its failure budget. Call BEFORE checking the password.
+
+    Batch 12, H4: the lockout is per pair, not per account.
+    """
     now = time.monotonic()
     email = email.strip().lower()
     with _lock:
-        acct = _account_buckets[email]
-        if acct["locked_until"] is not None and now < acct["locked_until"]:
-            retry = int(acct["locked_until"] - now) + 1
+        pair = _pair_buckets[(email, ip)]
+        if pair["locked_until"] is not None and now < pair["locked_until"]:
+            retry = int(pair["locked_until"] - now) + 1
             audit.log("auth.login_locked", ip=ip, email=email,
                       detail=f"retry_in_{retry}s")
             raise HTTPException(
                 429, f"Too many failed login attempts — try again in {retry} seconds",
                 headers={"Retry-After": str(retry)})
+        elif pair["locked_until"] is not None:
+            # Lock expired and no failures since — drop the pair so
+            # the map does not grow without bound.
+            _pair_buckets.pop((email, ip), None)
         ip_bucket = _prune(_ip_failures[ip], LOGIN_FAILURE_WINDOW_S, now)
         _ip_failures[ip] = ip_bucket
         if len(ip_bucket) >= LOGIN_MAX_PER_IP:
@@ -71,20 +87,35 @@ def record_login_failure(ip: str, email: str) -> None:
     now = time.monotonic()
     email = email.strip().lower()
     with _lock:
-        acct = _account_buckets[email]
-        acct["failures"] = _prune(acct["failures"], LOGIN_FAILURE_WINDOW_S, now)
-        acct["failures"].append(now)
-        if len(acct["failures"]) >= LOGIN_MAX_FAILURES:
-            acct["locked_until"] = now + LOGIN_LOCKOUT_S
-            acct["failures"] = []
+        pair = _pair_buckets[(email, ip)]
+        pair["failures"] = _prune(pair["failures"], LOGIN_FAILURE_WINDOW_S, now)
+        pair["failures"].append(now)
+        if len(pair["failures"]) >= LOGIN_MAX_FAILURES:
+            pair["locked_until"] = now + LOGIN_LOCKOUT_S
+            pair["failures"] = []
+            # Batch 12, H4: a lockout is now visible in the audit log
+            # (with the attacking IP), so a targeted lockout attempt
+            # can be spotted instead of silently locking the victim.
+            audit.log("auth.login_locked", ip=ip, email=email,
+                      detail=f"locked_for_{LOGIN_LOCKOUT_S}s")
         _ip_failures[ip] = _prune(_ip_failures[ip], LOGIN_FAILURE_WINDOW_S, now)
         _ip_failures[ip].append(now)
+        # Safety valve: pair keys are (email, ip), so a spray across
+        # many addresses could grow the map — drop pairs that are
+        # neither locked nor failing anymore.
+        if len(_pair_buckets) > 10000:
+            for key in [k for k, v in _pair_buckets.items()
+                        if not v["failures"] and (v["locked_until"] is None
+                                                 or v["locked_until"] <= now)]:
+                _pair_buckets.pop(key, None)
     audit.log("auth.login_failed", ip=ip, email=email)
 
 
 def record_login_success(email: str) -> None:
+    email = email.strip().lower()
     with _lock:
-        _account_buckets.pop(email.strip().lower(), None)
+        for key in [k for k in _pair_buckets if k[0] == email]:
+            _pair_buckets.pop(key, None)
     audit.log("auth.login_ok", email=email)
 
 
@@ -225,7 +256,7 @@ def check_endpoint_allowed(name: str, key: str) -> None:
 def reset() -> None:
     """Test helper: clears every in-memory bucket."""
     with _lock:
-        _account_buckets.clear()
+        _pair_buckets.clear()
         _ip_failures.clear()
         _totp_failures.clear()
         _resend_times.clear()

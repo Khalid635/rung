@@ -1260,6 +1260,7 @@ def settings_data(db: Session, user: User) -> dict:
         "email": user.email,
         "email_verified": bool(user.email_verified),
         "totp_enabled": bool(user.totp_enabled),
+        "has_password": user.password_hash is not None,
         "cf_handle": account.handle if account else None,
         "rank": account.rank if account else None,
         "current_rating": user.current_rating,

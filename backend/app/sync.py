@@ -363,18 +363,72 @@ def _run_job_sync(job_id: int, user_id: int) -> None:
 
 
 async def worker_loop() -> None:
-    """Polls for pending jobs and runs them one at a time, forever."""
+    """Polls for pending jobs and runs them one at a time, forever.
+
+    Batch 12, H1: the loop never exits on an error. Each iteration is
+    guarded — a DB blip or a bug in the claim step is logged loudly
+    and the loop sleeps and retries instead of dying silently (which
+    used to leave syncs enqueued forever with nothing in logs or
+    health saying why). Stale jobs are recovered once per iteration
+    so a job stuck `running` after a worker-thread death resumes
+    without waiting for the next enqueue.
+    """
     from .db import SessionLocal
 
     while True:
-        session = SessionLocal()
         try:
-            job = _claim_next_job(session)
-            job_id = job.id if job else None
-            user_id = job.user_id if job else None
-        finally:
-            session.close()
+            session = SessionLocal()
+            try:
+                try:
+                    recover_stale_jobs(session)
+                except Exception:
+                    # Recovery is best-effort; a failed recovery must
+                    # not kill the loop (the claim below fails loudly
+                    # on its own if the DB is really down).
+                    logger.exception("Sync worker: recover_stale_jobs failed")
+                job = _claim_next_job(session)
+                job_id = job.id if job else None
+                user_id = job.user_id if job else None
+            finally:
+                session.close()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Sync worker: iteration failed, retrying")
+            await asyncio.sleep(WORKER_POLL_S)
+            continue
         if job_id is None:
             await asyncio.sleep(WORKER_POLL_S)
             continue
-        await asyncio.to_thread(_run_job_sync, job_id, user_id)
+        try:
+            await asyncio.to_thread(_run_job_sync, job_id, user_id)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            # _run_job_sync marks job failures itself; reaching here
+            # means something outside the job failed (e.g. the
+            # session lookup or the thread) — log and continue.
+            logger.exception(
+                "Sync worker: _run_job_sync failed for job %s", job_id)
+
+
+async def supervise_worker() -> None:
+    """Runs worker_loop forever, restarting it if it ever exits.
+
+    Batch 12, H1: belt-and-braces on top of the guarded loop — if
+    worker_loop returns or raises despite its own guards, the
+    supervisor logs critically and restarts it after a backoff, so
+    the process never silently stops syncing. CancelledError (the
+    shutdown path) is re-raised, never swallowed.
+    """
+    delay = WORKER_POLL_S
+    while True:
+        try:
+            await worker_loop()
+            logger.critical("Sync worker loop exited unexpectedly - restarting")
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Sync worker loop crashed - restarting")
+        await asyncio.sleep(delay)
+        delay = min(delay * 2, 60)

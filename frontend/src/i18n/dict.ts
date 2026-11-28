@@ -328,6 +328,13 @@ export interface Dict {
   emailNotVerified: string;
   passwordConfirmLabel: string;
   deletePasswordHint: string;
+  // Batch 12, H3 — set a password for Google-only accounts.
+  setPasswordTitle: string;
+  setPasswordHas: string;
+  setPasswordBtn: string;
+  setPasswordSent: string;
+  setPasswordText: string;
+  setPasswordFirst: string;
   // 404
   notFoundTitle: string;
   notFoundText: string;

@@ -407,6 +407,7 @@ export interface SettingsData {
   email: string | null;
   email_verified: boolean;
   totp_enabled: boolean;
+  has_password: boolean;
   cf_handle: string | null;
   rank: string | null;
   current_rating: number | null;

@@ -100,8 +100,12 @@ def build_prompt(problem: dict, detail: dict, user_rating, step: int,
     )
 
 
-def _call_gemini(prompt: str) -> str:
-    """One Gemini generateContent call. Raises HintError on any failure."""
+async def _call_gemini(prompt: str) -> str:
+    """One Gemini generateContent call. Raises HintError on any failure.
+
+    Batch 12, H2: async httpx — the sync client blocked the event
+    loop for up to HINT_HTTP_TIMEOUT_S on a single-worker instance,
+    stalling every other request (incl. token refresh and SSE)."""
     url = f"{GEMINI_BASE}/{config.GEMINI_MODEL}:generateContent"
     payload = {
         "contents": [{"parts": [{"text": prompt}]}],
@@ -117,8 +121,8 @@ def _call_gemini(prompt: str) -> str:
         "Content-Type": "application/json",
     }
     try:
-        with httpx.Client(timeout=config.HINT_HTTP_TIMEOUT_S) as client:
-            resp = client.post(url, json=payload, headers=headers)
+        async with httpx.AsyncClient(timeout=config.HINT_HTTP_TIMEOUT_S) as client:
+            resp = await client.post(url, json=payload, headers=headers)
     except httpx.HTTPError as exc:
         raise HintError(f"Gemini request failed: {type(exc).__name__}") from exc
     if resp.status_code != 200:
@@ -172,8 +176,8 @@ def get_hints(db, user_id: int, problem_id: int) -> list[AiHint]:
             .order_by(AiHint.step).all())
 
 
-def unlock_hint(db, user, problem: dict, problem_id: int, detail: dict,
-                step: int, lang: str) -> tuple[str, bool]:
+async def unlock_hint(db, user, problem: dict, problem_id: int, detail: dict,
+                      step: int, lang: str) -> tuple[str, bool]:
     """Unlocks one ladder step. Returns (text, cached).
 
     Raises ValueError (400: bad step / out of order / already solved),
@@ -196,7 +200,7 @@ def unlock_hint(db, user, problem: dict, problem_id: int, detail: dict,
         raise HintNotConfigured()
     if used_today(db, user.id) >= config.HINT_DAILY_LIMIT:
         raise HintLimitReached(seconds_to_midnight_utc())
-    text = _call_gemini(build_prompt(
+    text = await _call_gemini(build_prompt(
         problem, detail, user.current_rating, step, lang))
     _record_generation(db, user.id)
     if existing is not None:

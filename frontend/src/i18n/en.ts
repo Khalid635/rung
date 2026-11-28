@@ -349,6 +349,14 @@ export const en: Dict = {
   emailNotVerified: 'Email not verified',
   passwordConfirmLabel: 'Confirm with your password',
   deletePasswordHint: 'Enter your password to delete the account.',
+  setPasswordTitle: 'Password',
+  setPasswordHas: 'Password set',
+  setPasswordBtn: 'Set a password',
+  setPasswordSent:
+    'A set-password link was sent to your email — it works once and expires in 30 minutes.',
+  setPasswordText:
+    'You signed in with Google, so this account has no password yet. Set one to turn on two-factor authentication or delete the account.',
+  setPasswordFirst: 'Set a password in Security first — deletion needs one.', 
 
   notFoundTitle: 'Page not found',
   notFoundText: 'This route doesn’t exist — maybe the link is old, or the page moved.',

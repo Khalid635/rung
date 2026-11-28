@@ -82,8 +82,13 @@ V1 = "/api/v1"
 
 def _run_migrations() -> None:
     """Applies Alembic migrations at startup so `uvicorn` just works.
-    Failures are logged, not fatal — the endpoints will fail loudly
-    instead of the process dying silently at import time."""
+
+    Batch 12, H5: a migration failure is FATAL — the process refuses
+    to start instead of serving 500s behind a healthy-looking health
+    check (the 2026-11-27 auth outage: migration 0003 failed silently
+    and the app served a stale schema with health 200). Render marks
+    the deploy failed, which is the honest signal.
+    """
     try:
         import os
 
@@ -94,8 +99,9 @@ def _run_migrations() -> None:
         cfg = Config(os.path.join(backend_dir, "alembic.ini"))
         cfg.set_main_option("script_location", os.path.join(backend_dir, "alembic"))
         command.upgrade(cfg, "head")
-    except Exception as exc:  # noqa: BLE001 — startup must not crash here
+    except Exception as exc:  # noqa: BLE001 — fail loudly, see docstring
         print(f"[startup] alembic upgrade failed: {exc}")
+        raise
 
 
 def _train_model_at_startup() -> None:
@@ -124,7 +130,10 @@ async def lifespan(app: FastAPI):
             print(f"[startup] recovered {recovered} stale sync job(s)")
     finally:
         db.close()
-    worker_task = asyncio.create_task(sync_engine.worker_loop())
+    # Batch 12, H1: the supervisor restarts the worker loop if it
+    # ever exits or crashes, so the process never silently stops
+    # syncing. Cancelled on shutdown (the supervisor re-raises it).
+    worker_task = asyncio.create_task(sync_engine.supervise_worker())
     threading.Thread(target=_train_model_at_startup, daemon=True).start()
     yield
     worker_task.cancel()
@@ -396,8 +405,83 @@ def _cf_handle(db: Session, user: User) -> str | None:
 
 
 # ---------- health / auth ----------
+_ALEMBIC_HEAD: str | None = None
+_ALEMBIC_HEAD_RESOLVED = False
+
+
+def _alembic_head() -> str | None:
+    """The migration head revision, resolved once and cached. None
+    when it cannot be resolved — the health check then skips the
+    version comparison but still pings the DB."""
+    global _ALEMBIC_HEAD, _ALEMBIC_HEAD_RESOLVED
+    if _ALEMBIC_HEAD_RESOLVED:
+        return _ALEMBIC_HEAD
+    _ALEMBIC_HEAD_RESOLVED = True
+    try:
+        import os
+
+        from alembic.config import Config
+        from alembic.script import ScriptDirectory
+
+        backend_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        cfg = Config(os.path.join(backend_dir, "alembic.ini"))
+        cfg.set_main_option("script_location", os.path.join(backend_dir, "alembic"))
+        _ALEMBIC_HEAD = ScriptDirectory.from_config(cfg).get_current_head()
+    except Exception as exc:  # noqa: BLE001 — version check is best-effort
+        print(f"[health] could not resolve alembic head: {exc}")
+        _ALEMBIC_HEAD = None
+    return _ALEMBIC_HEAD
+
+
 @app.get(f"{V1}/health")
 def health():
+    """Liveness + DB + migration check (Batch 12, H5).
+
+    200 only when the DB answers AND (when the alembic_version table
+    exists) the applied migration is the head. A DB outage or a stale
+    schema returns 503, so a broken deploy never looks Live. When the
+    alembic_version table does not exist (fresh test DBs built with
+    create_all), the version comparison is skipped.
+    """
+    from sqlalchemy import text
+    from sqlalchemy.exc import SQLAlchemyError
+
+    # Fresh import: app.db.SessionLocal is rebound by the test
+    # harness, so resolve it here, not from main.py's import-time
+    # binding (same pattern as the SSE stream). The import-time
+    # binding points at whichever test file imported app.main first,
+    # whose engine the per-file fixture never disposes — on Windows
+    # its pooled connection then locks test_cpcompass.db and the
+    # whole suite cascades with WinError 32.
+    from .db import SessionLocal as _health_session
+
+    db = None
+    try:
+        db = _health_session()
+        db.execute(text("SELECT 1"))
+        head = _alembic_head()
+        if head is not None:
+            try:
+                row = db.execute(
+                    text("SELECT version_num FROM alembic_version")
+                ).first()
+            except SQLAlchemyError:
+                row = None
+            if row is not None and row[0] != head:
+                return JSONResponse(
+                    status_code=503,
+                    content={"status": "error",
+                             "detail": f"database at migration {row[0]}, expected {head}"},
+                )
+    except SQLAlchemyError as exc:
+        return JSONResponse(
+            status_code=503,
+            content={"status": "error",
+                     "detail": f"database unavailable: {exc}"},
+        )
+    finally:
+        if db is not None:
+            db.close()
     return {"status": "ok", "service": "rung", "demo": True}
 
 
@@ -588,7 +672,7 @@ def resend_code(body: ResendCodeIn, db: Session = Depends(get_db)):
     return {"ok": True, "message": _REGISTER_MESSAGE}
 
 
-def _issue_reset_token(db: Session, user: User) -> bool:
+def _issue_reset_token(db: Session, user: User, send_fn=None) -> bool:
     """Creates a single-use reset token row and mails the link.
     Returns True if it was sent — the dev outbox counts as sent.
 
@@ -596,6 +680,10 @@ def _issue_reset_token(db: Session, user: User) -> bool:
     until the new one is actually sent. The old rows are only deleted
     AFTER a successful send; if the send fails, the new row is
     deleted instead and the old token keeps working.
+
+    Batch 12, H3: `send_fn` lets the set-password flow reuse this
+    machinery with its own email copy; the default keeps the
+    forgot-password flow byte-identical.
     """
     # Batch 7 (RLS): forgot-password runs pre-auth -- scope first.
     set_rls_user(db, user.id)
@@ -607,7 +695,8 @@ def _issue_reset_token(db: Session, user: User) -> bool:
     db.add(row)
     db.commit()
     reset_url = f"{FRONTEND_URL}/auth/reset?token={raw}"
-    sent = mailer.send_password_reset(user.email, reset_url)
+    send = send_fn or mailer.send_password_reset
+    sent = send(user.email, reset_url)
     if sent:
         # Batch 7 (RLS): a commit sits between the INSERT and this
         # delete -- the hook re-applies the context, this call is
@@ -667,13 +756,37 @@ def reset_password(body: ResetPasswordIn, request: Request, db: Session = Depend
     return {"ok": True, "message": "Password reset — sign in with your new password"}
 
 
+@app.post(f"{V1}/auth/set-password")
+def set_password(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Sends a set-a-password link to a Google-only account (Batch 12,
+    H3). Only users with no password can use it — after the link is
+    completed via reset-password they can enable 2FA and delete the
+    account. Rate-limited with the forgot-password bucket, so it
+    cannot be used to spam the mailbox. The caller is authenticated,
+    so a mail failure is a plain 503 (no enumeration oracle here —
+    the account is already known to the caller). The reset link
+    revokes all refresh tokens when used, so the user signs in again
+    afterwards (same as a forgot-password reset)."""
+    if user.password_hash is not None:
+        raise HTTPException(
+            400, "This account already has a password — use forgot password to change it")
+    ratelimit.check_forgot_allowed(user.email)
+    ratelimit.record_forgot(user.email)
+    sent = _issue_reset_token(db, user, send_fn=mailer.send_set_password)
+    if not sent:
+        raise HTTPException(503, "Could not send the email — try again")
+    return {"ok": True, "message": "A set-password link was sent to your email"}
+
+
 @app.post(f"{V1}/auth/login")
 def login(body: LoginIn, request: Request, response: Response, db: Session = Depends(get_db)):
     """Password step. Returns AuthOut — or {totp_required, pre_token}
     when 2FA is on, or 403 when the signup code was never verified.
     Wrong email and wrong password give the same 401 after the same
-    Argon2 work (audit F7); 5 failures in 15 minutes lock the account
-    for 15 minutes (audit F2)."""
+    Argon2 work (audit F7); 5 failures in 15 minutes from one
+    (account, IP) pair lock that pair for 15 minutes (Batch 12, H4 —
+    the lockout is per pair, not per account, so an attacker cannot
+    lock the real user out from another address)."""
     ip = _client_ip(request)
     ratelimit.check_login_allowed(ip, body.email)
     user = db.query(User).filter_by(email=body.email).first()
@@ -919,8 +1032,11 @@ def totp_regenerate_codes(body: PasswordIn, user: User = Depends(get_current_use
 
 @app.get(f"{V1}/auth/me")
 def me(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    # Batch 12, H3: the frontend needs to know whether the account has
+    # a password (Google-only users do not) to offer set-password.
     return {"email": user.email, "cf_handle": _cf_handle(db, user),
-            "current_rating": user.current_rating}
+            "current_rating": user.current_rating,
+            "has_password": user.password_hash is not None}
 
 
 # Codeforces user.info has no "about" field — the only editable
@@ -1556,7 +1672,7 @@ async def post_hint(contest_id: int, index: str, body: HintIn,
         raise HTTPException(404, "Problem not found on Codeforces")
     lang = body.lang if body.lang in ("en", "bn") else "en"
     try:
-        text, cached = hints.unlock_hint(
+        text, cached = await hints.unlock_hint(
             db, user,
             {"contest_id": prob.contest_id, "index": prob.index,
              "name": prob.name, "rating": prob.rating,
@@ -1672,7 +1788,7 @@ async def post_postmortem_analysis(contest_id: int, body: PostmortemAnalysisIn,
     report = services.postmortem(db, user.id, contest_id, name)
     lang = body.lang if body.lang in ("en", "bn") else "en"
     try:
-        text, cached = postmortem_ai.generate_analysis(
+        text, cached = await postmortem_ai.generate_analysis(
             db, user, report, services.failure_patterns(db, user.id), lang)
     except ValueError as exc:
         raise HTTPException(400, str(exc))

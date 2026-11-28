@@ -166,7 +166,7 @@ def _submission(db, user_id, problem_id, verdict="WRONG_ANSWER",
 def _mock_gemini(monkeypatch, text="Good start, but the WA pattern is clear."):
     calls = {"n": 0}
 
-    def fake(prompt):
+    async def fake(prompt):
         calls["n"] += 1
         return text
 
@@ -425,7 +425,7 @@ def test_analysis_gemini_failure_502(client, db, contests, configured, monkeypat
     p = _problem(db, 231, "A", "Team")
     _submission(db, u.id, p.id, "OK", 10)
 
-    def boom(prompt):
+    async def boom(prompt):
         raise postmortem_ai.PostmortemError("down")
 
     monkeypatch.setattr(postmortem_ai, "_call_gemini", boom)
@@ -482,7 +482,7 @@ def test_analysis_language_regeneration(client, db, contests, configured,
     _submission(db, u.id, p.id, "OK", 10)
     calls = {"n": 0}
 
-    def fake(prompt):
+    async def fake(prompt):
         calls["n"] += 1
         return "BN analysis" if "Bangla" in prompt else "EN analysis"
 

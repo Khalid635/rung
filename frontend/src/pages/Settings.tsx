@@ -53,6 +53,8 @@ export default function Settings({
   const [totpPassword, setTotpPassword] = useState('');
   const [confirmDisable2fa, setConfirmDisable2fa] = useState(false);
   const [confirmRegenCodes, setConfirmRegenCodes] = useState(false);
+  /* Batch 12, H3 — set-password link sent state. */
+  const [setPasswordSent, setSetPasswordSent] = useState(false);
 
   const query = useQuery({
     queryKey: demo ? ['demo-settings'] : ['settings'],
@@ -172,6 +174,15 @@ export default function Settings({
       void qc.invalidateQueries({ queryKey: ['settings'] });
       void qc.invalidateQueries({ queryKey: ['totp-status'] });
     },
+    onError: (e) => {
+      toast(e instanceof ApiError ? e.message : t.somethingWrong);
+    },
+  });
+
+  /* Batch 12, H3 — set a password for Google-only accounts. */
+  const setPasswordMutation = useMutation({
+    mutationFn: api.setPassword,
+    onSuccess: () => setSetPasswordSent(true),
     onError: (e) => {
       toast(e instanceof ApiError ? e.message : t.somethingWrong);
     },
@@ -388,7 +399,30 @@ export default function Settings({
                 )}
               </dd>
             </div>
+            <div className="flex items-center justify-between gap-3">
+              <dt className="text-muted">{t.setPasswordTitle}</dt>
+              <dd className="font-medium">
+                {s.has_password ? (
+                  t.setPasswordHas
+                ) : setPasswordSent ? (
+                  <span className="text-xs text-muted">{t.setPasswordSent}</span>
+                ) : (
+                  <Button
+                    variant="secondary"
+                    className="h-8 text-xs"
+                    loading={setPasswordMutation.isPending}
+                    onClick={() => setPasswordMutation.mutate()}
+                  >
+                    {t.setPasswordBtn}
+                  </Button>
+                )}
+              </dd>
+            </div>
           </dl>
+
+          {!s.has_password && !setPasswordSent && (
+            <p className="mt-3 text-xs text-muted">{t.setPasswordText}</p>
+          )}
 
           {backupCodes && (
             <div className="mt-4 rounded-md border border-primary/40 bg-primary/5 p-3">
@@ -698,39 +732,45 @@ export default function Settings({
           {confirmDelete ? (
             <div className="flex flex-col gap-2 rounded-md border border-danger/40 bg-danger/5 p-3">
               <p className="text-sm font-medium">{t.settingsDeleteConfirm}</p>
-              <p className="text-xs text-muted">{t.deletePasswordHint}</p>
-              <Input
-                type="password"
-                value={deletePassword}
-                onChange={(e) => setDeletePassword(e.target.value)}
-                placeholder={t.password}
-                autoComplete="current-password"
-              />
-              {deleteAccount.isError && (
-                <p role="alert" className="text-xs text-danger">
-                  {deleteAccount.error instanceof ApiError
-                    ? deleteAccount.error.message
-                    : t.somethingWrong}
-                </p>
+              <p className="text-xs text-muted">
+                {s.has_password ? t.deletePasswordHint : t.setPasswordFirst}
+              </p>
+              {s.has_password && (
+                <>
+                  <Input
+                    type="password"
+                    value={deletePassword}
+                    onChange={(e) => setDeletePassword(e.target.value)}
+                    placeholder={t.password}
+                    autoComplete="current-password"
+                  />
+                  {deleteAccount.isError && (
+                    <p role="alert" className="text-xs text-danger">
+                      {deleteAccount.error instanceof ApiError
+                        ? deleteAccount.error.message
+                        : t.somethingWrong}
+                    </p>
+                  )}
+                  <div className="flex gap-2">
+                    <Button
+                      variant="danger"
+                      className="h-8 text-xs"
+                      loading={deleteAccount.isPending}
+                      disabled={!deletePassword}
+                      onClick={() => deleteAccount.mutate(deletePassword)}
+                    >
+                      <Trash2 size={13} aria-hidden /> {t.settingsDelete}
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      className="h-8 text-xs"
+                      onClick={() => setConfirmDelete(false)}
+                    >
+                      {t.undo}
+                    </Button>
+                  </div>
+                </>
               )}
-              <div className="flex gap-2">
-                <Button
-                  variant="danger"
-                  className="h-8 text-xs"
-                  loading={deleteAccount.isPending}
-                  disabled={!deletePassword}
-                  onClick={() => deleteAccount.mutate(deletePassword)}
-                >
-                  <Trash2 size={13} aria-hidden /> {t.settingsDelete}
-                </Button>
-                <Button
-                  variant="ghost"
-                  className="h-8 text-xs"
-                  onClick={() => setConfirmDelete(false)}
-                >
-                  {t.undo}
-                </Button>
-              </div>
             </div>
           ) : (
             <Button

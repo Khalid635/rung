@@ -284,6 +284,11 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ token, new_password: newPassword }),
     }),
+  /* Batch 12, H3 — set a password for Google-only accounts. */
+  setPassword: () =>
+    request<{ ok: boolean; message: string }>(`${V1}/auth/set-password`, {
+      method: 'POST',
+    }),
   login: (email: string, password: string) =>
     request<LoginResponse>(`${V1}/auth/login`, {
       method: 'POST',

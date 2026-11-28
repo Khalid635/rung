@@ -127,8 +127,11 @@ def build_prompt(report: dict, failure_summary: dict | None,
     return nl.join(lines)
 
 
-def _call_gemini(prompt: str) -> str:
-    """One Gemini generateContent call. Raises PostmortemError on failure."""
+async def _call_gemini(prompt: str) -> str:
+    """One Gemini generateContent call. Raises PostmortemError on failure.
+
+    Batch 12, H2: async httpx — same event-loop block as hints.py
+    (sync client, up to HINT_HTTP_TIMEOUT_S, single worker)."""
     url = f"{GEMINI_BASE}/{config.GEMINI_MODEL}:generateContent"
     payload = {
         "contents": [{"parts": [{"text": prompt}]}],
@@ -144,8 +147,8 @@ def _call_gemini(prompt: str) -> str:
         "Content-Type": "application/json",
     }
     try:
-        with httpx.Client(timeout=config.HINT_HTTP_TIMEOUT_S) as client:
-            resp = client.post(url, json=payload, headers=headers)
+        async with httpx.AsyncClient(timeout=config.HINT_HTTP_TIMEOUT_S) as client:
+            resp = await client.post(url, json=payload, headers=headers)
     except httpx.HTTPError as exc:
         raise PostmortemError(f"Gemini request failed: {type(exc).__name__}") from exc
     if resp.status_code != 200:
@@ -193,8 +196,8 @@ def get_analysis(db, user_id: int, contest_id: int) -> PostmortemAnalysis | None
             .first())
 
 
-def generate_analysis(db, user, report: dict, failure_summary: dict | None,
-                      lang: str) -> tuple[str, bool]:
+async def generate_analysis(db, user, report: dict, failure_summary: dict | None,
+                            lang: str) -> tuple[str, bool]:
     """Generates (or returns the cached) analysis for one contest.
 
     Returns (text, cached). Raises ValueError (400: no data),
@@ -211,7 +214,7 @@ def generate_analysis(db, user, report: dict, failure_summary: dict | None,
         raise PostmortemNotConfigured()
     if used_today(db, user.id) >= config.POSTMORTEM_DAILY_LIMIT:
         raise PostmortemLimitReached(seconds_to_midnight_utc())
-    text = _call_gemini(build_prompt(
+    text = await _call_gemini(build_prompt(
         report, failure_summary, user.current_rating, lang))
     _record_generation(db, user.id, report["contest_id"])
     if existing is not None:

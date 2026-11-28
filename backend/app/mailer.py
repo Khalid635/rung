@@ -71,6 +71,24 @@ def send_verification_code(email: str, code: str) -> bool:
     return _send(email, subject, text, {"code": code})
 
 
+def send_set_password(email: str, reset_url: str) -> bool:
+    """Sends the set-a-password link for Google-only accounts
+    (Batch 12, H3). Same token machinery as a password reset — the
+    link expires in 30 minutes and works once — but the copy says
+    "set" instead of "reset", because the account never had one."""
+    subject = "Set your Rung password"
+    text = (
+        "You signed in to Rung with Google and asked to set a password "
+        "so you can turn on two-factor authentication or delete your "
+        "account.\n\n"
+        "Set it here (the link expires in 30 minutes and works "
+        f"once):\n{reset_url}\n\n"
+        "If you didn't ask for this, ignore this email — nothing "
+        "changes."
+    )
+    return _send(email, subject, text, {"reset_url": reset_url})
+
+
 def send_password_reset(email: str, reset_url: str) -> bool:
     """Sends the password-reset link (Batch 6, N2). Returns True on
     success. Same Resend test-domain caveat as the verification code:
