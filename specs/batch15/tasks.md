@@ -92,16 +92,28 @@ uncommitted items in the laptop tree stay untouched).
   (both his), alembic 0010 — Batch 14 cleanup confirmed done.
 
 ## Commit + push + deploy check
-- [ ] `git status` — ONLY Batch 15 files staged.
-- [ ] Commit "Batch 15: Cloudflare Turnstile CAPTCHA (login/register/forgot-password)".
-- [ ] Push via askpass pattern (GITHUB_TOKEN from HKCU via winreg;
-      throwaway askpass .bat deleted after; never print the token).
-- [ ] Check Render deploys (auto-deploy expected) + Vercel deploy;
+- [x] `git status` — ONLY Batch 15 files staged (18 files, +1033/-27; pre-existing items untouched).
+- [x] Commit "Batch 15: Cloudflare Turnstile CAPTCHA (login/register/forgot-password)" — **b3cd463**, 18 files.
+- [x] Push via askpass pattern (GITHUB_TOKEN from HKCU via winreg;
+      throwaway askpass .bat deleted after; never printed the token) — e167744..b3cd463, origin/main.
+- [x] Check Render deploys (auto-deploy expected) + Vercel deploy;
       verify deploy Live + frontend 200 + health 200 with
       `turnstile.configured: false` (no real keys yet).
-- [ ] Live probe (no keys yet): one register → 201, delete probe user,
+      Render **dep-dc5vg6etlv9c739qi5k0 LIVE** (auto-deploy on push);
+      health 200 `turnstile.configured: false`; frontend 200;
+      sw.js `BUILD_ID = 'b3cd463'` (Vercel deployed the new frontend).
+      NOTE: health `mail.last_failure_at` reset to null on the
+      restart (in-memory value, expected — not a defect).
+- [x] Live probe (no keys yet): one register → 201, delete probe user,
       users back to 2, alembic 0010.
-- [ ] Report: what was built, tests, deploy status, and the EXACT key
+      Register probe (no token) → **503** "Could not send the
+      verification email" — NOT 201: the CAPTCHA gate passed (no 400)
+      and the request reached the mail step, where the known Resend
+      test-domain gap refused the non-owner address (same as Batch 14).
+      Probe user id=67 deleted; **users back to 2, alembic 0010**
+      (cleanup PASS, DIRECT host).
+- [x] Report: what was built, tests, deploy status, and the EXACT key
       steps Khalid must do (Cloudflare dashboard → Render secret +
       Vercel site key → redeploy both). Do NOT claim live-protecting
       until real keys are set and live-probed.
+      (Report delivered to parent 2026-11-29 ~16:20.)
