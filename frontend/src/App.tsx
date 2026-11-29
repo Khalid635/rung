@@ -10,10 +10,17 @@ import { AppShell } from './components/layout';
 import { PaletteProvider } from './components/CommandPalette';
 import { useSeoHead } from './lib/seo';
 import Landing from './pages/Landing';
-import Privacy from './pages/Privacy';
-import Terms from './pages/Terms';
-import { ForgotPasswordPage, GoogleCallbackPage, LoginPage, RegisterPage, ResetPasswordPage } from './pages/Auth';
-import DemoLayout from './pages/Demo';
+/* Batch 16, P4: only the landing stays eager — Privacy, Terms, the
+   Auth pages and DemoLayout load on demand, so the first paint does
+   not carry their code. */
+const Privacy = lazy(() => import('./pages/Privacy'));
+const Terms = lazy(() => import('./pages/Terms'));
+const LoginPage = lazy(() => import('./pages/Auth').then((m) => ({ default: m.LoginPage })));
+const RegisterPage = lazy(() => import('./pages/Auth').then((m) => ({ default: m.RegisterPage })));
+const ForgotPasswordPage = lazy(() => import('./pages/Auth').then((m) => ({ default: m.ForgotPasswordPage })));
+const ResetPasswordPage = lazy(() => import('./pages/Auth').then((m) => ({ default: m.ResetPasswordPage })));
+const GoogleCallbackPage = lazy(() => import('./pages/Auth').then((m) => ({ default: m.GoogleCallbackPage })));
+const DemoLayout = lazy(() => import('./pages/Demo'));
 import NotFound from './pages/NotFound';
 import { Skeleton } from './components/ui';
 

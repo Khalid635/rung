@@ -34,7 +34,7 @@ from . import services
 from .cf import CFError, cf
 from .db import set_rls_user
 from .config import SYNC_LEASE_S, SYNC_MAX_ATTEMPTS, WORKER_POLL_S
-from .localtime import to_local_date
+from .localtime import to_local_date, utcfromtimestamp_naive, utcnow_naive
 from .models import (
     CfAccount,
     DailyStat,
@@ -80,7 +80,7 @@ def _upsert_problem(db: Session, cf_prob: dict) -> Problem:
 
 def enqueue_sync(db: Session, user_id: int) -> SyncJob | None:
     """Creates a pending job, or None if one is already pending/running."""
-    now = datetime.utcnow()
+    now = utcnow_naive()
     recover_stale_jobs(db)
     existing = db.query(SyncJob).filter(
         SyncJob.user_id == user_id,
@@ -110,14 +110,14 @@ def sync_cooldown_remaining(db: Session, user_id: int) -> int:
         .order_by(SyncJob.updated_at.desc()).first())
     if job is None or job.updated_at is None:
         return 0
-    elapsed = (datetime.utcnow() - job.updated_at).total_seconds()
+    elapsed = (utcnow_naive() - job.updated_at).total_seconds()
     return max(0, int(SYNC_COOLDOWN_S - elapsed))
 
 
 def recover_stale_jobs(db: Session) -> int:
     """Resets stale running jobs to pending so the worker resumes them.
     Returns how many were recovered. Jobs that died too often fail."""
-    now = datetime.utcnow()
+    now = utcnow_naive()
     stale = db.query(SyncJob).filter(
         SyncJob.status == "running",
         SyncJob.lease_expires_at.isnot(None),
@@ -150,7 +150,7 @@ def _claim_next_job(db: Session) -> SyncJob | None:
            .order_by(SyncJob.created_at.asc()).first())
     if job is None:
         return None
-    now = datetime.utcnow()
+    now = utcnow_naive()
     job.status = "running"
     job.lease_owner = WORKER_ID
     job.lease_expires_at = now + timedelta(seconds=SYNC_LEASE_S)
@@ -160,7 +160,7 @@ def _claim_next_job(db: Session) -> SyncJob | None:
 
 
 def _heartbeat(db: Session, job: SyncJob) -> None:
-    now = datetime.utcnow()
+    now = utcnow_naive()
     job.heartbeat_at = now
     job.lease_expires_at = now + timedelta(seconds=SYNC_LEASE_S)
     db.commit()
@@ -171,7 +171,7 @@ def _store_rating_history(db: Session, user: User, history: list[dict]) -> None:
         contest_id = row.get("contestId")
         if contest_id is None:
             continue
-        rated_at = datetime.utcfromtimestamp(row["ratingUpdateTimeSeconds"])
+        rated_at = utcfromtimestamp_naive(row["ratingUpdateTimeSeconds"])
         existing = db.query(RatingHistory).filter_by(
             user_id=user.id, contest_id=contest_id).first()
         if existing is None:
@@ -258,7 +258,7 @@ async def backfill_passed_test_counts(db: Session, user: User,
         for s in subs:
             row_id = by_id.pop(s["id"], None)
             if row_id is not None:
-                row = db.query(Submission).get(row_id)
+                row = db.get(Submission, row_id)
                 if row is not None:
                     row.passed_test_count = s.get("passedTestCount")
                     filled += 1
@@ -286,6 +286,12 @@ async def run_sync(db: Session, user: User, job: SyncJob) -> None:
                       .filter(Submission.user_id == user.id)
                       .order_by(Submission.cf_submission_id.desc()).first())
             last_seen = newest[0] if newest else None
+        # Batch 16, L22: one bulk fetch of the user's known submission
+        # ids instead of a SELECT per row inside the page loop.
+        known_ids = {
+            r[0] for r in db.query(Submission.cf_submission_id)
+            .filter(Submission.user_id == user.id).all()
+        }
         new_count = 0
         page_from = 1
         while True:
@@ -298,23 +304,24 @@ async def run_sync(db: Session, user: User, job: SyncJob) -> None:
                 if last_seen is not None and cf_id <= last_seen:
                     reached_old = True
                     break
-                if db.query(Submission).filter_by(cf_submission_id=cf_id).first():
+                if cf_id in known_ids:
                     continue
                 prob = _upsert_problem(db, s["problem"])
                 db.add(Submission(
                     cf_submission_id=cf_id, user_id=user.id, problem_id=prob.id,
                     verdict=s["verdict"], language=s.get("programmingLanguage"),
-                    submitted_at=datetime.utcfromtimestamp(s["creationTimeSeconds"]),
+                    submitted_at=utcfromtimestamp_naive(s["creationTimeSeconds"]),
                     time_consumed=s.get("timeConsumedMillis"),
                     memory_consumed=s.get("memoryConsumedBytes"),
                     # Batch 2: tests passed before the verdict.
                     passed_test_count=s.get("passedTestCount"),
                 ))
+                known_ids.add(cf_id)
                 new_count += 1
                 job.last_synced_submission_id = max(
                     job.last_synced_submission_id or 0, cf_id)
                 job.total_synced = new_count
-                job.last_synced_at = datetime.utcnow()
+                job.last_synced_at = utcnow_naive()
             # Checkpoint: one commit per page, lease heartbeat with it.
             job.checkpoint_from = page_from + 1000
             db.commit()
@@ -330,7 +337,11 @@ async def run_sync(db: Session, user: User, job: SyncJob) -> None:
                 _store_rating_history(db, user, rating_history)
                 db.commit()
         except CFError:
-            pass
+            # Batch 16, L14: the rating refresh is best-effort,
+            # but a silent failure left "rating stuck" bugs
+            # invisible. The submissions already synced, so the
+            # sync still completes — loudly, in the log.
+            logger.exception("Rating refresh failed during sync for user %s", user.id)
         services.build_revision_queue(db, user.id)
         _rebuild_daily_weekly(db, user.id)
         # Batch 2: fill passed_test_count on rows synced before the
@@ -346,7 +357,7 @@ async def run_sync(db: Session, user: User, job: SyncJob) -> None:
         # Batch 6: a completed sync stamps last_synced_at even when
         # 0 new submissions were found — otherwise the chip shows
         # "Synced never" for a sync that did run.
-        job.last_synced_at = datetime.utcnow()
+        job.last_synced_at = utcnow_naive()
         job.status = "done"
         job.error = None
         job.lease_owner = None
@@ -378,9 +389,19 @@ def _run_job_sync(job_id: int, user_id: int) -> None:
 
     session = SessionLocal()
     try:
-        user = session.query(User).get(user_id)
-        job = session.query(SyncJob).get(job_id)
+        user = session.get(User, user_id)
+        job = session.get(SyncJob, job_id)
         if user is None or job is None:
+            # Batch 16, L15: a missing owner used to vanish
+            # silently. Record the failure on the job when the
+            # job exists; log when even the job is gone.
+            if job is not None:
+                job.status = "failed"
+                job.error = "Sync owner not found"
+                session.commit()
+            else:
+                logger.warning("Sync job %s not found for user %s",
+                               job_id, user_id)
             return
         # Batch 7 (RLS): the worker session has no request context --
         # scope it to the job's owner before the sync reads/writes

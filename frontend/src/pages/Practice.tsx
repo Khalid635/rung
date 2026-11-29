@@ -62,9 +62,21 @@ export default function Practice({ demo = false }: { demo?: boolean }) {
   });
 
   /* Phase 3 — solvability predictions, merged onto the cards by key. */
+  /* Phase 3 — solvability predictions, merged onto the cards by key.
+     Batch 16, L12: the active filters ride along, so the solvability
+     badges describe the same picks the grid shows. */
   const predQuery = useQuery({
-    queryKey: demo ? ['demo-ml-predictions'] : ['ml-predictions'],
-    queryFn: () => (demo ? api.demoMlPredictions(24) : api.mlPredictions(24)),
+    queryKey: demo
+      ? ['demo-ml-predictions']
+      : ['ml-predictions', tag, minRating, maxRating],
+    queryFn: () =>
+      demo
+        ? api.demoMlPredictions(24)
+        : api.mlPredictions(24, {
+            tag: tag || undefined,
+            min_rating: minRating ? Number(minRating) : undefined,
+            max_rating: maxRating ? Number(maxRating) : undefined,
+          }),
     staleTime: 60_000,
     enabled: demo || query.isSuccess,
   });
@@ -134,12 +146,18 @@ export default function Practice({ demo = false }: { demo?: boolean }) {
     setHideSolved(v.hideSolved);
   };
 
-  const undoAction = (contest_id: number, index: string) => {
+  const undoAction = async (contest_id: number, index: string) => {
     // 'interested' keeps the problem in the list — it clears later/dismissed.
-    void api.recommendationAction(contest_id, index, 'interested');
-    setStates((s) => ({ ...s, [`${contest_id}${index}`]: null }));
-    void qc.invalidateQueries({ queryKey: ['recommendations'] });
-    toast(t.toastUndone);
+    try {
+      await api.recommendationAction(contest_id, index, 'interested');
+      setStates((s) => ({ ...s, [`${contest_id}${index}`]: null }));
+      void qc.invalidateQueries({ queryKey: ['recommendations'] });
+      toast(t.toastUndone);
+    } catch {
+      // Batch 16, L13: the undo failed server-side — the card stays
+      // dismissed instead of pretending it was undone.
+      toast(t.somethingWrong);
+    }
   };
 
   const action = useMutation({

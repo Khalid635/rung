@@ -240,7 +240,7 @@ export default function Settings({
       <Card>
         <EmptyState
           icon={<RefreshCw size={40} aria-hidden />}
-          title={t.cfNoResponse}
+          title={t.loadFailed}
           text={t.cfRetryAuto}
           action={
             <Button onClick={() => void query.refetch()}>

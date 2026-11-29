@@ -18,6 +18,7 @@ Design (specs/ai-hint-ladder/spec.md):
   statement details.
 """
 from datetime import datetime, timedelta
+from .localtime import utcnow_naive
 
 import httpx
 
@@ -137,7 +138,7 @@ async def _call_gemini(prompt: str) -> str:
 
 
 def _today_start_utc() -> datetime:
-    now = datetime.utcnow()
+    now = utcnow_naive()
     return now.replace(hour=0, minute=0, second=0, microsecond=0)
 
 
@@ -157,7 +158,7 @@ def _record_generation(db, user_id: int) -> None:
 
 
 def seconds_to_midnight_utc() -> int:
-    now = datetime.utcnow()
+    now = utcnow_naive()
     midnight = (now + timedelta(days=1)).replace(
         hour=0, minute=0, second=0, microsecond=0)
     return max(1, int((midnight - now).total_seconds()))

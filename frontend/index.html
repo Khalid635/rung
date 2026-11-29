@@ -3,6 +3,11 @@
   <head>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <!-- Batch 16, P2/P3: the hero image is the desktop LCP element, and
+         Michroma is the display font — preload both so neither waits
+         for the JS bundle to discover them. -->
+    <link rel="preload" as="image" href="/showcase-dashboard-v2.webp" fetchpriority="high" />
+    <link rel="preload" href="/fonts/Michroma.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="manifest" href="/manifest.webmanifest" />
     <meta name="theme-color" content="#050505" />
     <meta name="color-scheme" content="dark light" />

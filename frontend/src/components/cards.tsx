@@ -212,16 +212,32 @@ export function resultLabel(result: string, t: Dict): string {
 }
 
 /* ---------- RevisionCard ---------- */
+/* Batch 16, L11: the next interval after a review, from the revision's
+   current interval and the result — the same step rule as the backend
+   (again -> 1 day, hard -> same, good -> next, easy -> skip one).
+   Used only when the server's own interval_days is not available. */
+const INTERVALS = [1, 3, 7, 14, 30];
+function computeNextIntervalDays(current: number, result: string | null): number {
+  const step = Math.max(0, INTERVALS.indexOf(current));
+  if (result === 'again') return INTERVALS[0];
+  if (result === 'hard') return INTERVALS[step];
+  if (result === 'good') return INTERVALS[Math.min(step + 1, INTERVALS.length - 1)];
+  return INTERVALS[Math.min(step + 2, INTERVALS.length - 1)];
+}
+
+
 export function RevisionCard({
   revision,
   demo = false,
   onReview,
   reviewed,
+  nextIntervalDays,
 }: {
   revision: RevisionItem;
   demo?: boolean;
   onReview?: (result: 'again' | 'hard' | 'good' | 'easy') => void;
   reviewed?: string | null;
+  nextIntervalDays?: number | null;
 }) {
   const { t } = useLanguage();
   const rank = rankOf(revision.problem.rating);
@@ -291,7 +307,9 @@ export function RevisionCard({
           <Check size={16} aria-hidden />{' '}
           {t.reviewedAs(
             resultLabel(reviewed, t),
-            reviewed === 'again' ? t.reviewedNext1Day : t.reviewedNextLonger,
+            t.reviewedNextDays(
+              nextIntervalDays ?? computeNextIntervalDays(revision.interval_days, reviewed),
+            ),
           )}
         </p>
       ) : (

@@ -15,6 +15,7 @@ caplog sees them.
 import json
 import logging
 from datetime import datetime
+from .localtime import utcnow_naive
 
 logger = logging.getLogger("cpcompass.audit")
 logger.setLevel(logging.INFO)
@@ -30,7 +31,7 @@ def log(event: str, *, ip: str | None = None, email: str | None = None,
     """Emits one audit event. Never logs secrets — callers pass only
     the event, the ip/email/user_id, and a short detail string."""
     record = {
-        "ts": datetime.utcnow().isoformat() + "Z",
+        "ts": utcnow_naive().isoformat() + "Z",
         "event": event,
     }
     if ip is not None:

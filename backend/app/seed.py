@@ -5,6 +5,7 @@ thin (28 solved), so this seed is what makes the demo worth looking at.
 """
 import random
 from datetime import date, datetime, timedelta
+from .localtime import utcnow_naive
 
 rng = random.Random(42)
 
@@ -415,7 +416,7 @@ def _tag_strengths():
                + 0.15*difficulty_norm (avg attempted rating, 800..2400);
     weak = attempted >= 10 AND weak_score >= 0.50. On the demo seed this
     gives the same single weak tag as before (dp, weak_score 0.566)."""
-    recent_cutoff = datetime.utcnow() - timedelta(days=30)
+    recent_cutoff = utcnow_naive() - timedelta(days=30)
     per = {}
     for s in SUBMISSIONS:
         dt = datetime.fromisoformat(s["submitted_at"])
@@ -992,7 +993,7 @@ def export_payload():
     return {
         "handle": HANDLE,
         "email": None,
-        "exported_at": datetime.utcnow().isoformat(),
+        "exported_at": utcnow_naive().isoformat(),
         "submissions": [
             {"cf_id": s["id"], "verdict": s["verdict"],
              "submitted_at": s["submitted_at"]} for s in SUBMISSIONS],

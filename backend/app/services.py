@@ -19,13 +19,14 @@ generate the "why" sentence from the same numbers (premium-apply batch:
 one score() for demo + landing + real app — no simplified mirror score).
 Picks below MIN_SCORE_THRESHOLD (25) are dropped; showing 2 picks is fine.
 """
+import re
 from collections import defaultdict
 from datetime import date, datetime, timedelta
 
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from .localtime import local_day_window, to_local_date, today_local
+from .localtime import local_day_window, to_local_date, today_local, utcnow_naive
 from .models import (
     CfAccount, DailyStat, Problem, ProblemNote, ProblemPreference,
     RatingHistory, Revision, Submission, SyncJob, User, WeeklyReport,
@@ -67,7 +68,7 @@ def tag_stats(db: Session, user_id: int) -> list[dict]:
         .filter(Submission.user_id == user_id)
         .all()
     )
-    recent_cutoff = datetime.utcnow() - timedelta(days=RECENT_DAYS)
+    recent_cutoff = utcnow_naive() - timedelta(days=RECENT_DAYS)
     per_tag: dict[str, dict] = defaultdict(
         lambda: {"tag": "", "attempted": 0, "solved": 0, "wrong": 0,
                  "total_subs": 0, "recent_solved": 0, "recent_total": 0,
@@ -135,8 +136,12 @@ def tag_stats(db: Session, user_id: int) -> list[dict]:
     return out
 
 
-def weak_tags(db: Session, user_id: int) -> list[dict]:
-    return [t for t in tag_stats(db, user_id) if t["weak"]]
+def weak_tags(db: Session, user_id: int,
+              stats: list[dict] | None = None) -> list[dict]:
+    # Batch 16, L23: the dashboard already computed tag_stats — reuse
+    # it instead of running the same query a third time.
+    stats = stats if stats is not None else tag_stats(db, user_id)
+    return [t for t in stats if t["weak"]]
 
 
 def solved_problem_ids(db: Session, user_id: int) -> set[int]:
@@ -176,7 +181,9 @@ def heatmap(db: Session, user_id: int, weeks: int | None = 26) -> list[dict]:
     """Daily accepted-submission counts (SVG heatmap).
     weeks=N limits to the last N weeks; weeks=None covers the full history,
     from the first accepted submission to today — so the heatmap total
-    always equals total solved."""
+    from the first accepted submission to today — so the heatmap
+    total can EXCEED total solved: one problem accepted twice
+    counts twice here (accepted submissions, not unique problems)."""
     if weeks is None:
         first = (
             db.query(func.min(Submission.submitted_at))
@@ -251,7 +258,8 @@ def recent_submissions(db: Session, user_id: int, limit: int = 10) -> list[dict]
 
 def recommend(db: Session, user: User, problems: list[dict], limit: int = 12,
               tag: str | None = None, min_rating: int | None = None,
-              max_rating: int | None = None, hide_solved: bool = True) -> list[dict]:
+              max_rating: int | None = None, hide_solved: bool = True,
+              stats: list[dict] | None = None) -> list[dict]:
     """Rule-based recommendations, scored 0–100 (blueprint §6):
     Score = 0.35W + 0.30D + 0.20R + 0.15P. 'later' and 'dismissed'
     problems are excluded; 'interested' ones stay in the list."""
@@ -265,8 +273,9 @@ def recommend(db: Session, user: User, problems: list[dict], limit: int = 12,
     if attempted:
         for p in db.query(Problem).filter(Problem.id.in_(attempted)).all():
             attempted_keys.add((p.contest_id, p.index))
-    weak = {t["tag"]: t for t in weak_tags(db, user.id)}
-    stats = {t["tag"]: t for t in tag_stats(db, user.id)}
+    # Batch 16, L23: weak_tags reuses the caller's precomputed stats
+    # when given (the dashboard passes its own tag_stats).
+    weak = {t["tag"]: t for t in weak_tags(db, user.id, stats)}
     rating = user.current_rating or 1200
     # Batch 11: an unrated user has no rating of their own -- 1200 is an
     # assumed starting point, never presented as their rating. The `why`
@@ -285,7 +294,14 @@ def recommend(db: Session, user: User, problems: list[dict], limit: int = 12,
     scored = []
     for p in problems:
         pr = p.get("rating")
-        if pr is None or pr < lo or pr > hi:
+        # Batch 16, L19: an unrated problem has no difficulty to match,
+        # so it is eligible only when the user did NOT ask for an
+        # explicit rating band (a band means "only this difficulty").
+        if pr is None:
+            if min_rating is not None or max_rating is not None:
+                continue
+        elif pr < lo or pr > hi:
+            continue
             continue
         key = (p["contestId"], p["index"])
         if key in solved_keys or key in excluded:
@@ -297,7 +313,9 @@ def recommend(db: Session, user: User, problems: list[dict], limit: int = 12,
         weak_hits = [weak[t] for t in tags if t in weak]
         w = max((h["weak_score"] for h in weak_hits), default=0.0) * 100
         # D — difficulty suitability: 100 at target, 0 at ±200 away.
-        d = max(0.0, 100 - abs(pr - target) * 0.5)
+        # Unrated: no rating to compare against the target, so a
+        # neutral difficulty instead of silently dropping the pick.
+        d = 50.0 if pr is None else max(0.0, 100 - abs(pr - target) * 0.5)
         # R — recent learning need: how badly the tag went lately.
         if weak_hits:
             weakest = max(weak_hits, key=lambda h: h["weak_score"])
@@ -385,7 +403,7 @@ def build_revision_queue(db: Session, user_id: int) -> None:
         else:
             p["wrong"] += 1
     existing = {r.problem_id for r in db.query(Revision).filter(Revision.user_id == user_id).all()}
-    now = datetime.utcnow()
+    now = utcnow_naive()
     for pid, info in per_problem.items():
         if pid in existing:
             continue
@@ -420,13 +438,13 @@ def review_revision(db: Session, user_id: int, revision_id: int, result: str) ->
     rev.interval_step = step
     rev.interval_days = INTERVALS[step]
     rev.last_result = result
-    rev.due_date = datetime.utcnow() + timedelta(days=INTERVALS[step])
+    rev.due_date = utcnow_naive() + timedelta(days=INTERVALS[step])
     db.commit()
     return rev
 
 
 def revision_list(db: Session, user_id: int, tab: str) -> list[dict]:
-    now = datetime.utcnow()
+    now = utcnow_naive()
     q = db.query(Revision, Problem).join(Problem, Revision.problem_id == Problem.id).filter(
         Revision.user_id == user_id)
     if tab == "due":
@@ -622,7 +640,7 @@ def _compute_failure_patterns(rows: list[dict], now: datetime | None = None) -> 
     # 30-day convention as the weak-score recent acceptance). `now` is a
     # parameter so tests can pin the window; production passes None.
     if now is None:
-        now = datetime.utcnow()
+        now = utcnow_naive()
     cutoff = now - timedelta(days=RECENT_DAYS)
     recent_wrong = [r for r in wrong if r["submitted_at"] >= cutoff]
     recent_counts: dict[str, int] = defaultdict(int)
@@ -692,6 +710,16 @@ def failure_patterns(db: Session, user_id: int) -> dict:
 # ---------------------------------------------------------------------------
 
 
+
+
+def _natural_index(index: str) -> tuple[str, int]:
+    """Sort key for problem indexes ("A2" < "A10"): the leading letters,
+    then the trailing number. Plain string sort puts "A10" before "A2"
+    (Batch 16, L21)."""
+    m = re.match(r"^([A-Za-z]*)(\d+)$", index or "")
+    if m:
+        return (m.group(1), int(m.group(2)))
+    return (index or "", 0)
 def _compute_postmortem(rows: list[dict], contest_id: int,
                        contest_name: str | None = None) -> dict:
     """Pure computation over submission rows for one contest. Each row:
@@ -768,8 +796,8 @@ def _compute_postmortem(rows: list[dict], contest_id: int,
         })
         if not cell["solved"]:
             unsolved.append(cell["problem"])
-    problems.sort(key=lambda p: p["problem"]["index"])
-    unsolved.sort(key=lambda p: p["index"])
+    problems.sort(key=lambda p: _natural_index(p["problem"]["index"]))
+    unsolved.sort(key=lambda p: _natural_index(p["index"]))
     # Weak topics: tags attempted on >= 2 unique problems in this
     # contest with acceptance below 50% (same bar as contest_analysis).
     tag_attempted: dict[str, set] = defaultdict(set)
@@ -903,6 +931,9 @@ MILESTONE_THRESHOLDS = [10, 25, 50, 100, 200]
 
 # Difficulty buckets for the distribution chart (blueprint §9, High).
 DIFFICULTY_BUCKETS = [
+    # Batch 16, L20: sub-800 rated problems used to fall through to
+    # "unrated". They have a rating — they get their own bucket.
+    {"id": "<800", "min": 0, "max": 799},
     {"id": "800-1199", "min": 800, "max": 1199},
     {"id": "1200-1599", "min": 1200, "max": 1599},
     {"id": "1600-1999", "min": 1600, "max": 1999},
@@ -976,8 +1007,10 @@ def contest_analysis(db: Session, user_id: int) -> list[dict]:
     the stored old_rating; when it is NULL (pre-Phase-2 rows) the delta is
     chained from the previous contest's rating, and the first contest
     shows no delta rather than a made-up one. 'Solved that day' counts
-    UNIQUE problems accepted on the contest's calendar day — labelled as
-    such, never presented as 'solved in the contest' (we don't store
+    shows no delta rather than a made-up one. 'Solved that day' counts
+    UNIQUE problems accepted on the contest's calendar day — including
+    practice submissions that day, not just contest problems — labelled
+    as such, never presented as 'solved in the contest' (we don't store
     contest windows). Weak tags that day are tags attempted that day
     with acceptance below 50% (min 2 attempts)."""
     hist = (
@@ -1048,7 +1081,7 @@ def analytics(db: Session, user_id: int) -> dict:
     ]
     return {
         "peak_rating": peak,
-        "current_rating": db.query(User).get(user_id).current_rating,
+        "current_rating": db.get(User, user_id).current_rating,
         "streak": current_streak(db, user_id),
         "longest_streak": longest_streak(db, user_id),
         "solved": solved,

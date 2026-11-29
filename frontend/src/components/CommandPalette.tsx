@@ -24,6 +24,7 @@ import {
   Sun,
   Target,
 } from 'lucide-react';
+import { toast } from 'sonner';
 import { api } from '../api/client';
 import { cfUrl, rankOf } from '../api/types';
 import type { ProblemRef } from '../api/types';
@@ -189,7 +190,8 @@ function CommandPaletteInner({
             <Command.Item
               onSelect={() => {
                 setOpen(false);
-                void api.startSync();
+                // Batch 16, L35: a failed sync start used to die silently.
+                void api.startSync().catch(() => toast(t.syncFailed(null)));
               }}
             >
               <RefreshCw size={16} aria-hidden /> {t.syncNow}

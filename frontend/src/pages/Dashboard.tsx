@@ -444,7 +444,7 @@ export default function Dashboard({ demo = false }: { demo?: boolean }) {
 
       {/* Row 4 — recent submissions */}
       <Card title={t.recentSubmissions} className="min-w-0">
-        <RecentSubmissions rows={d.recent} total={d.recent_total ?? d.recent.length} />
+        <RecentSubmissions rows={d.recent} total={d.total_submissions ?? d.recent.length} />
       </Card>
 
       {demo && (

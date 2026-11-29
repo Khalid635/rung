@@ -52,6 +52,26 @@ def _prune(bucket: list, window_s: float, now: float) -> list:
     return [ts for ts in bucket if now - ts < window_s]
 
 
+# Batch 16, L3: the in-memory buckets are keyed by attacker-controlled
+# values (emails, IPs), so a spray across many keys could grow them
+# without bound. Each check sweeps its own dict once it passes this size,
+# dropping keys whose pruned list is empty (idle keys) — the sweep only
+# runs over threshold, so the common path stays O(1).
+_EVICT_THRESHOLD = 5000
+
+
+def _sweep_list_buckets(mapping: dict, window_s: float, now: float) -> None:
+    for key in [k for k, v in mapping.items() if not _prune(v, window_s, now)]:
+        mapping.pop(key, None)
+
+
+def _sweep_pairs(now: float) -> None:
+    for key in [k for k, v in _pair_buckets.items()
+                if not v["failures"] and (v["locked_until"] is None
+                                          or v["locked_until"] <= now)]:
+        _pair_buckets.pop(key, None)
+
+
 def check_login_allowed(ip: str, email: str) -> None:
     """Raises 429 if this (account, IP) pair is locked out or the IP
     is over its failure budget. Call BEFORE checking the password.
@@ -61,6 +81,10 @@ def check_login_allowed(ip: str, email: str) -> None:
     now = time.monotonic()
     email = email.strip().lower()
     with _lock:
+        if len(_pair_buckets) > _EVICT_THRESHOLD:
+            _sweep_pairs(now)
+        if len(_ip_failures) > _EVICT_THRESHOLD:
+            _sweep_list_buckets(_ip_failures, LOGIN_FAILURE_WINDOW_S, now)
         pair = _pair_buckets[(email, ip)]
         if pair["locked_until"] is not None and now < pair["locked_until"]:
             retry = int(pair["locked_until"] - now) + 1
@@ -104,10 +128,7 @@ def record_login_failure(ip: str, email: str) -> None:
         # many addresses could grow the map — drop pairs that are
         # neither locked nor failing anymore.
         if len(_pair_buckets) > 10000:
-            for key in [k for k, v in _pair_buckets.items()
-                        if not v["failures"] and (v["locked_until"] is None
-                                                 or v["locked_until"] <= now)]:
-                _pair_buckets.pop(key, None)
+            _sweep_pairs(now)
     audit.log("auth.login_failed", ip=ip, email=email)
 
 
@@ -123,6 +144,8 @@ def check_totp_allowed(user_id: int) -> None:
     """Raises 429 after 5 wrong second-factor codes in 15 minutes."""
     now = time.monotonic()
     with _lock:
+        if len(_totp_failures) > _EVICT_THRESHOLD:
+            _sweep_list_buckets(_totp_failures, LOGIN_FAILURE_WINDOW_S, now)
         bucket = _prune(_totp_failures[user_id], LOGIN_FAILURE_WINDOW_S, now)
         _totp_failures[user_id] = bucket
         if len(bucket) >= LOGIN_MAX_FAILURES:
@@ -151,6 +174,8 @@ def check_resend_allowed(email: str) -> None:
     now = time.monotonic()
     email = email.strip().lower()
     with _lock:
+        if len(_resend_times) > _EVICT_THRESHOLD:
+            _sweep_list_buckets(_resend_times, 3600, now)
         bucket = _prune(_resend_times[email], 3600, now)
         _resend_times[email] = bucket
         if bucket and now - bucket[-1] < 60:
@@ -189,6 +214,10 @@ ENDPOINT_LIMITS: dict[str, tuple[int, int]] = {
     "settings/public-profile": (20, 3600),   # toggles per user / hour
     "calendar/export.ics": (30, 3600),       # downloads per user / hour
     "u/handle": (100, 3600),                 # public views per IP / hour
+    # Batch 16, L27: demo endpoints share one per-IP bucket (the demo is
+    # read-only seed data, but an unbounded public endpoint is still a
+    # free CPU/bandwidth tap).
+    "demo": (100, 3600),                      # demo calls per IP / hour
     # Batch 14, M6: registration bursts + handle-check bursts.
     "auth/register": (10, 3600),            # registrations per IP / hour
     "auth/handle/start": (10, 3600),        # handle checks per user / hour
@@ -201,6 +230,8 @@ def check_forgot_allowed(email: str) -> None:
     now = time.monotonic()
     email = email.strip().lower()
     with _lock:
+        if len(_forgot_times) > _EVICT_THRESHOLD:
+            _sweep_list_buckets(_forgot_times, 3600, now)
         bucket = _prune(_forgot_times[email], 3600, now)
         _forgot_times[email] = bucket
         if bucket and now - bucket[-1] < 60:
@@ -224,6 +255,8 @@ def check_reset_attempt_allowed(ip: str) -> None:
     """Reset-password attempts: at most 10 per hour per IP."""
     now = time.monotonic()
     with _lock:
+        if len(_reset_attempts) > _EVICT_THRESHOLD:
+            _sweep_list_buckets(_reset_attempts, 3600, now)
         bucket = _prune(_reset_attempts[ip], 3600, now)
         _reset_attempts[ip] = bucket
         if len(bucket) >= 10:
@@ -246,6 +279,8 @@ def check_endpoint_allowed(name: str, key: str) -> None:
     max_n, window_s = ENDPOINT_LIMITS[name]
     now = time.monotonic()
     with _lock:
+        if len(_endpoint_hits) > _EVICT_THRESHOLD:
+            _sweep_list_buckets(_endpoint_hits, window_s, now)
         bucket = _prune(_endpoint_hits[(name, key)], window_s, now)
         if len(bucket) >= max_n:
             audit.log("auth.rate_limited", detail=f"endpoint:{name} key={key}")

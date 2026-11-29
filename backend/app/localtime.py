@@ -28,6 +28,22 @@ def today_local() -> date:
     return datetime.now(timezone.utc).astimezone(LOCAL_TZ).date()
 
 
+def utcnow_naive() -> datetime:
+    """Naive-UTC "now" — the Batch 16 (L24) replacement for the
+    deprecated stdlib call. Stored timestamps stay naive UTC by design
+    (see the module docstring), so the aware value is stripped back to
+    naive.
+    """
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def utcfromtimestamp_naive(ts: float) -> datetime:
+    """Naive-UTC datetime for a Unix timestamp — the L24 replacement for
+    the deprecated stdlib call.
+    """
+    return datetime.fromtimestamp(ts, timezone.utc).replace(tzinfo=None)
+
+
 def local_day_window(day: date) -> tuple[datetime, datetime]:
     """Naive-UTC [start, end) covering one Dhaka calendar day.
 

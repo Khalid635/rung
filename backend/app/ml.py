@@ -68,6 +68,7 @@ import os
 import threading
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta
+from .localtime import utcnow_naive
 
 import joblib
 import numpy as np
@@ -126,17 +127,22 @@ def _tag_stats(rows: list[dict], now: datetime | None = None) -> dict[str, dict]
     problem from its own tag acceptance (no leakage). `now` anchors the
     30-day "recent" window (default: utcnow); the Batch 3 backtest passes
     the cutoff date so "recent" never leaks post-cutoff submissions."""
-    recent_cutoff = (now or datetime.utcnow()) - timedelta(days=RECENT_DAYS)
+    recent_cutoff = (now or utcnow_naive()) - timedelta(days=RECENT_DAYS)
     per: dict[str, dict] = defaultdict(
         lambda: {"att": set(), "sol": set(), "wrong": 0, "tot": 0,
                  "recent_sol": 0, "recent_tot": 0,
-                 "rating_sum": 0, "rated": 0})
+                 "rating_sum": 0, "rated": 0, "rated_seen": set()})
     for r in rows:
         for tag in r["tags"]:
             st = per[tag]
             st["tot"] += 1
             st["att"].add(r["problem_key"])
-            if r.get("problem_rating") is not None:
+            # Batch 16, L30: rating_sum counts each problem once — the
+            # same definition as services.tag_stats. Adding per row
+            # double-counts a problem the user attempted twice.
+            if (r.get("problem_rating") is not None
+                    and r["problem_key"] not in st["rated_seen"]):
+                st["rated_seen"].add(r["problem_key"])
                 st["rating_sum"] += r["problem_rating"]
                 st["rated"] += 1
             if r["submitted_at"] >= recent_cutoff:
@@ -387,31 +393,33 @@ def _db_sets(db) -> list[tuple[list[dict], list[tuple[datetime, int]], int, str]
     # cleared instead, so nothing is left scoped.)
     from .db import clear_rls_user, set_rls_user
     prev_rls_user = db.info.get("rls_user_id")
-    for user in db.query(User).all():
-        set_rls_user(db, user.id)
-        subs_q = (
-            db.query(Submission, Problem)
-            .join(Problem, Submission.problem_id == Problem.id)
-            .filter(Submission.user_id == user.id)
-            .all()
-        )
-        if not subs_q:
-            continue
-        subs = [{
-            "problem_key": (p.contest_id, p.index),
-            "tags": p.tags or [], "verdict": s.verdict,
-            "submitted_at": s.submitted_at, "problem_rating": p.rating,
-        } for s, p in subs_q]
-        hist = sorted(
-            (r.rated_at, r.rating)
-            for r in db.query(RatingHistory).filter_by(user_id=user.id).all())
-        account = db.query(CfAccount).filter_by(user_id=user.id).first()
-        handle = account.handle if account else f"user-{user.id}"
-        sets.append((subs, hist, user.current_rating, handle))
-    if prev_rls_user is None:
-        clear_rls_user(db)
-    else:
-        set_rls_user(db, prev_rls_user)
+    try:
+        for user in db.query(User).all():
+            set_rls_user(db, user.id)
+            subs_q = (
+                db.query(Submission, Problem)
+                .join(Problem, Submission.problem_id == Problem.id)
+                .filter(Submission.user_id == user.id)
+                .all()
+            )
+            if not subs_q:
+                continue
+            subs = [{
+                "problem_key": (p.contest_id, p.index),
+                "tags": p.tags or [], "verdict": s.verdict,
+                "submitted_at": s.submitted_at, "problem_rating": p.rating,
+            } for s, p in subs_q]
+            hist = sorted(
+                (r.rated_at, r.rating)
+                for r in db.query(RatingHistory).filter_by(user_id=user.id).all())
+            account = db.query(CfAccount).filter_by(user_id=user.id).first()
+            handle = account.handle if account else f"user-{user.id}"
+            sets.append((subs, hist, user.current_rating, handle))
+    finally:
+        if prev_rls_user is None:
+            clear_rls_user(db)
+        else:
+            set_rls_user(db, prev_rls_user)
     return sets
 
 
@@ -665,7 +673,7 @@ def _train_model_locked(db=None) -> dict:
             "model_type": ("RandomForest (n=300, max_depth=4, "
                            "min_samples_leaf=10)" + (" + sigmoid calibration"
                                                       if shipped and use_calibrated else "")),
-            "trained_at": datetime.utcnow().isoformat() + "Z",  # UTC; the UI parses it as UTC
+            "trained_at": utcnow_naive().isoformat() + "Z",  # UTC; the UI parses it as UTC
             "n_rows": n,
             "n_solved": n_solved,
             "sources": sources,
@@ -681,7 +689,11 @@ def _train_model_locked(db=None) -> dict:
                           "probability as a hint, not a guarantee."),
         },
     }
-    joblib.dump(artifact, MODEL_PATH)
+    # Batch 16, L31: write to a temp file and rename, so a crash
+    # mid-write never leaves a half-written artifact on disk.
+    tmp_path = MODEL_PATH + ".tmp"
+    joblib.dump(artifact, tmp_path)
+    os.replace(tmp_path, MODEL_PATH)
     _model_cache["mtime"] = os.path.getmtime(MODEL_PATH)
     _model_cache["artifact"] = artifact
     return {"trained": True, **artifact["metadata"]}
@@ -725,7 +737,7 @@ def model_status(db=None, own_handle=None) -> dict:
         return {"trained": False,
                 "reason": "Model not trained yet."}
     md = artifact["metadata"]
-    ev = md["evaluation"]
+    ev = md.get("evaluation") or {}
     sources = md["sources"]
     scoped_sources = ({own_handle: sources[own_handle]}
                       if own_handle and own_handle in sources else {})
@@ -743,11 +755,11 @@ def model_status(db=None, own_handle=None) -> dict:
         "ship_reason": md["ship_reason"],
         "bias_note": md["bias_note"],
         "evaluation": {
-            "baseline": ev["baseline"],
-            "random_forest": ev["random_forest"],
-            "logreg": ev["logreg"],
-            "hist_gb": ev["hist_gb"],
-            "calibration": ev["calibration"],
+            "baseline": ev.get("baseline"),
+            "random_forest": ev.get("random_forest"),
+            "logreg": ev.get("logreg"),
+            "hist_gb": ev.get("hist_gb"),
+            "calibration": ev.get("calibration"),
             "by_time": ev.get("by_time"),
         },
     }

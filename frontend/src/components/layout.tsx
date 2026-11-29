@@ -11,6 +11,7 @@ import {
   History,
   LayoutDashboard,
   LogOut,
+  Menu,
   Moon,
   RefreshCw,
   RotateCw,
@@ -18,6 +19,7 @@ import {
   Sun,
   Target,
   Users,
+  X,
   Zap,
 } from 'lucide-react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -73,6 +75,8 @@ function SyncChip() {
   });
   const sync = useMutation({
     mutationFn: api.startSync,
+    // Batch 16, L35: a failed sync start used to die silently.
+    onError: () => toast(t.syncFailed(null)),
     onSettled: () => void qc.invalidateQueries({ queryKey: ['sync-status'] }),
   });
 
@@ -417,6 +421,19 @@ export function AppShell({
 
 export function LandingHeader({ theme, toggleTheme }: { theme: Theme; toggleTheme: () => void }) {
   const { t } = useLanguage();
+  const [menuOpen, setMenuOpen] = useState(false);
+
+  /* Batch 16 — mobile hamburger: the nav links + actions collapse behind
+     a menu button below md. Closes on navigation and on Escape. */
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMenuOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [menuOpen]);
+
   return (
     <header className="mx-auto flex min-h-14 w-full max-w-[1280px] flex-wrap items-center justify-between gap-x-2 gap-y-2 px-4 py-2 md:px-6">
       <Link to="/" className="hover:no-underline">
@@ -427,24 +444,27 @@ export function LandingHeader({ theme, toggleTheme }: { theme: Theme; toggleThem
       <nav className="hidden items-center gap-1 md:flex" aria-label="Landing">
         <a
           href="#features"
+          onClick={() => setMenuOpen(false)}
           className="rounded-md px-3 py-2 text-sm font-medium text-muted transition-colors hover:bg-hover hover:text-text hover:no-underline"
         >
           {t.navFeatures}
         </a>
         <a
           href="#showcase"
+          onClick={() => setMenuOpen(false)}
           className="rounded-md px-3 py-2 text-sm font-medium text-muted transition-colors hover:bg-hover hover:text-text hover:no-underline"
         >
           {t.navDemo}
         </a>
         <a
           href="#faq"
+          onClick={() => setMenuOpen(false)}
           className="rounded-md px-3 py-2 text-sm font-medium text-muted transition-colors hover:bg-hover hover:text-text hover:no-underline"
         >
           {t.navFaq}
         </a>
       </nav>
-      <div className="flex flex-wrap items-center justify-end gap-2">
+      <div className="hidden items-center justify-end gap-2 md:flex">
         <a
           href="https://github.com/Khalid635/rung"
           target="_blank"
@@ -468,6 +488,68 @@ export function LandingHeader({ theme, toggleTheme }: { theme: Theme; toggleThem
           <Button>{t.tryDemo}</Button>
         </Link>
       </div>
+      <button
+        type="button"
+        onClick={() => setMenuOpen((o) => !o)}
+        aria-expanded={menuOpen}
+        aria-controls="landing-mobile-menu"
+        aria-label={menuOpen ? t.closeMenu : t.openMenu}
+        className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-md border border-border bg-surface-2 text-muted transition-colors hover:bg-hover hover:text-text md:hidden"
+      >
+        {menuOpen ? <X size={18} /> : <Menu size={18} />}
+      </button>
+      {menuOpen && (
+        <div id="landing-mobile-menu" className="w-full border-t border-border pt-2 pb-1 md:hidden">
+          <nav className="flex flex-col" aria-label="Landing">
+            <a
+              href="#features"
+              onClick={() => setMenuOpen(false)}
+              className="rounded-md px-3 py-2 text-sm font-medium text-muted transition-colors hover:bg-hover hover:text-text hover:no-underline"
+            >
+              {t.navFeatures}
+            </a>
+            <a
+              href="#showcase"
+              onClick={() => setMenuOpen(false)}
+              className="rounded-md px-3 py-2 text-sm font-medium text-muted transition-colors hover:bg-hover hover:text-text hover:no-underline"
+            >
+              {t.navDemo}
+            </a>
+            <a
+              href="#faq"
+              onClick={() => setMenuOpen(false)}
+              className="rounded-md px-3 py-2 text-sm font-medium text-muted transition-colors hover:bg-hover hover:text-text hover:no-underline"
+            >
+              {t.navFaq}
+            </a>
+          </nav>
+          <div className="mt-2 flex flex-wrap items-center gap-2 border-t border-border pt-3">
+            <a
+              href="https://github.com/Khalid635/rung"
+              target="_blank"
+              rel="noreferrer"
+              onClick={() => setMenuOpen(false)}
+              className="flex h-9 items-center rounded-md border border-border bg-surface-2 px-3 text-sm font-medium text-muted transition-colors hover:bg-hover hover:text-text hover:no-underline"
+            >
+              {t.githubLink} ↗
+            </a>
+            <LanguageToggle />
+            <button
+              onClick={toggleTheme}
+              aria-label={theme === 'dark' ? t.switchToLight : t.switchToDark}
+              className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-md border border-border bg-surface-2 text-muted transition-colors hover:bg-hover hover:text-text"
+            >
+              {theme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}
+            </button>
+            <Link to="/login" onClick={() => setMenuOpen(false)}>
+              <Button variant="ghost">{t.login}</Button>
+            </Link>
+            <Link to="/demo" onClick={() => setMenuOpen(false)}>
+              <Button>{t.tryDemo}</Button>
+            </Link>
+          </div>
+        </div>
+      )}
     </header>
   );
 }

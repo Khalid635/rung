@@ -21,6 +21,8 @@ export interface WhyInfo {
 export interface Dict {
   // nav / shell
   navDashboard: string;
+  openMenu: string;
+  closeMenu: string;
   navPractice: string;
   navRevision: string;
   demoMode: string;
@@ -181,6 +183,7 @@ export interface Dict {
   recentSubmissions: string;
   demoFootnote: string;
   cfNoResponse: string;
+  loadFailed: string;
   cfRetryAuto: string;
   cfRetryAutoShort: string;
   chartNotEnough: string;
@@ -232,8 +235,7 @@ export interface Dict {
   lastAttempt: (wrong: number, interval: number) => string;
   lastReview: (result: string) => string;
   reviewedAs: (result: string, next: string) => string;
-  reviewedNext1Day: string;
-  reviewedNextLonger: string;
+  reviewedNextDays: (days: number) => string;
   reviewAgain: string;
   reviewHard: string;
   reviewGood: string;
@@ -246,6 +248,7 @@ export interface Dict {
   previous: string;
   next: string;
   comingUp: string;
+  showingUpcoming: (shown: number, total: number) => string;
   demoRevisionNote: string;
   // auth
   welcomeBack: string;
@@ -609,6 +612,7 @@ export interface Dict {
   comparePlaceholder: string;
   compareButton: string;
   compareNotPublic: (handle: string) => string;
+  compareLoadError: string;
   compareEnterHandle: string;
   compareYou: string;
   compareVs: string;

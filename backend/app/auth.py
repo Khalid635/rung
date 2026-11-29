@@ -30,6 +30,7 @@ JWTs use PyJWT (python-jose removed 2026-11-27: GHSA-3qf3-8w2g-rqmx).
 import hashlib
 import secrets
 from datetime import datetime, timedelta
+from .localtime import utcnow_naive
 
 from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError
@@ -61,6 +62,13 @@ def _cookie_name(base: str) -> str:
 ACCESS_COOKIE = _cookie_name("cp_access")
 REFRESH_COOKIE = _cookie_name("cp_refresh")
 CSRF_COOKIE = _cookie_name("cp_csrf")
+
+# Batch 16, P5b: readable session marker — value "1", no token
+# material. Lets the frontend skip the /auth/me boot call when
+# the user is certainly logged out (no marker => no session).
+# Deliberately NOT HttpOnly (JS must read it) and NOT __Secure-
+# prefixed (dev is plain HTTP; the marker is worthless to steal).
+SESSION_MARKER_COOKIE = "cp_session"
 
 # Batch 10: grace window for refresh-token rotation races. Two benign
 # events present an already-rotated token: (1) two tabs/devices
@@ -100,7 +108,7 @@ def verify_password_dummy(password: str) -> bool:
 
 
 def create_access_token(user_id: int) -> str:
-    expire = datetime.utcnow() + timedelta(minutes=ACCESS_EXPIRE_MINUTES)
+    expire = utcnow_naive() + timedelta(minutes=ACCESS_EXPIRE_MINUTES)
     return jwt.encode(
         {"sub": str(user_id), "type": "access", "exp": expire},
         SECRET_KEY, algorithm=JWT_ALGORITHM)
@@ -109,7 +117,7 @@ def create_access_token(user_id: int) -> str:
 def create_totp_pending_token(user_id: int) -> str:
     """Short-lived token for the 2FA second step: proves the password
     was just accepted, but grants nothing by itself. 5 minutes."""
-    expire = datetime.utcnow() + timedelta(minutes=5)
+    expire = utcnow_naive() + timedelta(minutes=5)
     return jwt.encode(
         {"sub": str(user_id), "type": "totp_pending", "exp": expire},
         SECRET_KEY, algorithm=JWT_ALGORITHM)
@@ -137,7 +145,7 @@ def _new_refresh_token(db: Session, user_id: int) -> str:
     db.add(RefreshToken(
         user_id=user_id,
         token_hash=hashlib.sha256(raw.encode("utf-8")).hexdigest(),
-        expires_at=datetime.utcnow() + timedelta(days=REFRESH_EXPIRE_DAYS),
+        expires_at=utcnow_naive() + timedelta(days=REFRESH_EXPIRE_DAYS),
     ))
     db.commit()
     return raw
@@ -175,7 +183,7 @@ def refresh_tokens(db: Session, raw: str) -> tuple[dict, int] | None:
     family is revoked, so the attacker's rotated copy dies too, and
     the user must log in again."""
     token_hash = hashlib.sha256(raw.encode("utf-8")).hexdigest()
-    now = datetime.utcnow()
+    now = utcnow_naive()
     # Batch 7 (RLS): the token hash IS the credential here -- no user is
     # known until the row is found (the SELECT uses the policy's
     # no-context exception). Scope the session to that user BEFORE the
@@ -229,7 +237,7 @@ def revoke_refresh_token(db: Session, raw: str) -> bool:
     # Batch 7 (RLS): logout is pre-auth -- scope to the token's owner
     # before mutating, so the UPDATE is visible to the policy.
     set_rls_user(db, row.user_id)
-    row.revoked_at = datetime.utcnow()
+    row.revoked_at = utcnow_naive()
     db.commit()
     return True
 
@@ -242,7 +250,7 @@ def revoke_all_refresh_tokens(db: Session, user_id: int) -> int:
     rows = db.query(RefreshToken).filter(
         RefreshToken.user_id == user_id,
         RefreshToken.revoked_at.is_(None)).all()
-    now = datetime.utcnow()
+    now = utcnow_naive()
     for row in rows:
         row.revoked_at = now
     db.commit()
@@ -266,18 +274,32 @@ def set_auth_cookies(response: Response, access: str, refresh: str,
                      csrf_token: str | None = None) -> None:
     """Sets cp_access (15 min) + cp_refresh (7 days, path-scoped to
     /api/v1/auth — only the refresh/logout endpoints read it). When
-    csrf_token is given, the cp_csrf cookie is set/rotated too."""
+    csrf_token is given, the cp_csrf cookie is set/rotated too.
+    Also plants the readable cp_session marker (Batch 16, P5b)."""
     response.set_cookie(ACCESS_COOKIE, access,
                         max_age=ACCESS_EXPIRE_MINUTES * 60, **_cookie_kwargs())
     response.set_cookie(REFRESH_COOKIE, refresh,
                         max_age=REFRESH_EXPIRE_DAYS * 86400,
                         **_cookie_kwargs(path="/api/v1/auth"))
+    # Batch 16, P5b: readable marker — JS checks it before calling
+    # /auth/me, so logged-out visitors skip the boot 401 entirely.
+    set_session_marker(response)
     if csrf_token is not None:
         response.set_cookie(CSRF_COOKIE, csrf_token,
                             max_age=REFRESH_EXPIRE_DAYS * 86400,
                             **_cookie_kwargs())
 
 
+
+
+def set_session_marker(response: Response) -> None:
+    """Plants the readable cp_session marker (Batch 16, P5b). Called by
+    set_auth_cookies and by /auth/me on success, so a session created
+    before the marker existed still gets one on its next call."""
+    response.set_cookie(SESSION_MARKER_COOKIE, "1",
+                        max_age=REFRESH_EXPIRE_DAYS * 86400,
+                        secure=COOKIE_SECURE, samesite=COOKIE_SAMESITE,
+                        path="/")
 def set_csrf_cookie(response: Response, token: str) -> None:
     """Sets only the cp_csrf cookie (used by GET /auth/csrf). Same
     flags as the auth cookies."""
@@ -286,10 +308,11 @@ def set_csrf_cookie(response: Response, token: str) -> None:
 
 
 def clear_auth_cookies(response: Response) -> None:
-    """Deletes all three auth cookies. The path (and Secure/SameSite)
-    must match the set, or the browser keeps the old cookies."""
+    """Deletes all auth cookies, including the cp_session marker
+    (Batch 16, P5b). The path (and Secure/SameSite) must match the
+    set, or the browser keeps the old cookies."""
     for name, path in ((ACCESS_COOKIE, "/"), (REFRESH_COOKIE, "/api/v1/auth"),
-                       (CSRF_COOKIE, "/")):
+                       (CSRF_COOKIE, "/"), (SESSION_MARKER_COOKIE, "/")):
         response.delete_cookie(name, path=path, secure=COOKIE_SECURE,
                                samesite=COOKIE_SAMESITE)
 
@@ -311,7 +334,7 @@ def get_current_user(
         user_id = int(payload["sub"])
     except (jwt.InvalidTokenError, KeyError, ValueError):
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid token")
-    user = db.query(User).get(user_id)
+    user = db.get(User, user_id)
     if user is None:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "User not found")
     # Batch 7 (RLS): the choke point for every authenticated endpoint --

@@ -32,7 +32,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from . import audit, google_oauth, hints, mailer, ml, postmortem_ai, ratelimit, seed, services, sync as sync_engine, totp, turnstile
-from .localtime import to_local_date
+from .localtime import to_local_date, utcfromtimestamp_naive, utcnow_naive
 from .auth import (
     CSRF_COOKIE,
     REFRESH_COOKIE,
@@ -48,6 +48,7 @@ from .auth import (
     revoke_refresh_token,
     set_auth_cookies,
     set_csrf_cookie,
+    set_session_marker,
     verify_password,
     verify_password_dummy,
 )
@@ -90,7 +91,7 @@ _MAIL_LAST_FAILURE_AT: str | None = None
 def _record_mail_failure(email: str, detail: str) -> None:
     """Logs a failed mail send loudly and stamps the health field."""
     global _MAIL_LAST_FAILURE_AT
-    _MAIL_LAST_FAILURE_AT = datetime.utcnow().isoformat()
+    _MAIL_LAST_FAILURE_AT = utcnow_naive().isoformat()
     audit.log("auth.mail_failed", email=email, detail=detail)
 
 
@@ -415,10 +416,20 @@ async def _rating_history(handle: str) -> list[dict]:
         rows = await cf.user_rating(handle)
         hist = [{"contest": r["contestName"], "rating": r["newRating"],
                  "old_rating": r.get("oldRating"),
-                 "date": datetime.utcfromtimestamp(r["ratingUpdateTimeSeconds"]).isoformat()}
+                 "date": utcfromtimestamp_naive(r["ratingUpdateTimeSeconds"]).isoformat()}
                 for r in rows]
     except CFError:
-        hist = []
+        # Batch 16, L7: a failed fetch is never cached — a 5-minute
+        # failure would otherwise poison the cache for every viewer.
+        return []
+    # An empty result (unrated user) is not cached either: the first
+    # rated contest should show up without waiting for the TTL.
+    if not hist:
+        return hist
+    # Batch 16, L7: the cache is keyed by handle — bound it so a handle
+    # spray cannot grow it without limit (oldest entry evicted).
+    if len(_rating_cache) >= 500:
+        _rating_cache.pop(next(iter(_rating_cache)))
     _rating_cache[handle] = (now, hist)
     return hist
 
@@ -585,7 +596,7 @@ def _issue_email_code(db: Session, user: User) -> bool:
     code = "".join(secrets.choice("0123456789") for _ in range(6))
     row = EmailVerification(
         user_id=user.id, email=user.email, code_hash=_hash_code(code),
-        expires_at=datetime.utcnow() + timedelta(minutes=EMAIL_CODE_EXPIRE_MINUTES),
+        expires_at=utcnow_naive() + timedelta(minutes=EMAIL_CODE_EXPIRE_MINUTES),
     )
     db.add(row)
     db.commit()
@@ -707,17 +718,17 @@ def verify_email(body: VerifyEmailIn, response: Response, db: Session = Depends(
     row = (db.query(EmailVerification)
            .filter_by(user_id=user.id, used_at=None)
            .order_by(EmailVerification.created_at.desc()).first())
-    if row is None or row.expires_at < datetime.utcnow():
+    if row is None or row.expires_at < utcnow_naive():
         raise HTTPException(400, "Invalid or expired code")
     if row.attempts >= EMAIL_CODE_MAX_ATTEMPTS:
-        row.used_at = datetime.utcnow()
+        row.used_at = utcnow_naive()
         db.commit()
         raise HTTPException(400, "Too many wrong attempts — request a new code")
     if not hmac.compare_digest(row.code_hash, _hash_code(body.code)):
         row.attempts += 1
         db.commit()
         raise HTTPException(400, "Invalid or expired code")
-    row.used_at = datetime.utcnow()
+    row.used_at = utcnow_naive()
     user.email_verified = True
     db.commit()
     return _auth_out(response, db, user)
@@ -755,7 +766,7 @@ def _issue_reset_token(db: Session, user: User, send_fn=None) -> bool:
     raw = secrets.token_urlsafe(32)
     row = PasswordResetToken(
         user_id=user.id, token_hash=_hash_code(raw),
-        expires_at=datetime.utcnow() + timedelta(minutes=RESET_TOKEN_EXPIRE_MINUTES),
+        expires_at=utcnow_naive() + timedelta(minutes=RESET_TOKEN_EXPIRE_MINUTES),
     )
     db.add(row)
     db.commit()
@@ -814,15 +825,15 @@ def reset_password(body: ResetPasswordIn, request: Request, db: Session = Depend
     ratelimit.check_reset_attempt_allowed(ip)
     ratelimit.record_reset_attempt(ip)
     row = db.query(PasswordResetToken).filter_by(token_hash=_hash_code(body.token)).first()
-    if row is None or row.used_at is not None or row.expires_at < datetime.utcnow():
+    if row is None or row.used_at is not None or row.expires_at < utcnow_naive():
         raise HTTPException(400, "Invalid or expired reset link")
-    user = db.query(User).get(row.user_id)
+    user = db.get(User, row.user_id)
     if user is None:
         raise HTTPException(400, "Invalid or expired reset link")
     # Batch 7 (RLS): the token proves this account -- scope the session
     # to the user before mutating the token or the password.
     set_rls_user(db, user.id)
-    row.used_at = datetime.utcnow()
+    row.used_at = utcnow_naive()
     user.password_hash = hash_password(body.new_password)
     db.commit()
     revoke_all_refresh_tokens(db, user.id)
@@ -963,7 +974,7 @@ def totp_verify(body: TotpVerifyIn, response: Response, db: Session = Depends(ge
     user_id = decode_totp_pending_token(body.pre_token)
     if user_id is None:
         raise HTTPException(401, "Invalid or expired login session — log in again")
-    user = db.query(User).get(user_id)
+    user = db.get(User, user_id)
     if user is None or not user.totp_enabled:
         raise HTTPException(401, "Invalid or expired login session — log in again")
     # Batch 7 (RLS): the pre_token proves the password step -- scope
@@ -973,7 +984,7 @@ def totp_verify(body: TotpVerifyIn, response: Response, db: Session = Depends(ge
     code = body.code.strip().replace(" ", "").replace("-", "")
     for row in db.query(BackupCode).filter_by(user_id=user.id, used_at=None).all():
         if totp.backup_code_matches(code, row.code_hash):
-            row.used_at = datetime.utcnow()
+            row.used_at = utcnow_naive()
             db.commit()
             ratelimit.record_totp_success(user.id)
             return _auth_out(response, db, user)
@@ -998,7 +1009,7 @@ def refresh(request: Request, response: Response, db: Session = Depends(get_db))
     if result is None:
         raise HTTPException(401, "Invalid or expired refresh token")
     tokens, user_id = result
-    user = db.query(User).get(user_id)
+    user = db.get(User, user_id)
     set_auth_cookies(response, tokens["access_token"], tokens["refresh_token"])
     return AuthOut(email=user.email if user else "",
                     cf_handle=_cf_handle(db, user) if user else None)
@@ -1008,7 +1019,12 @@ def refresh(request: Request, response: Response, db: Session = Depends(get_db))
 def logout(request: Request, response: Response, db: Session = Depends(get_db)):
     raw = request.cookies.get(REFRESH_COOKIE)
     if not raw or not revoke_refresh_token(db, raw):
-        raise HTTPException(401, "Invalid refresh token")
+        # Batch 16, L26: a stale/unknown refresh token must still
+        # clear the cookies — raising here discarded the injected
+        # Response, so the browser kept a dead session forever.
+        clear_auth_cookies(response)
+        response.status_code = 401
+        return {"detail": "Invalid refresh token"}
     clear_auth_cookies(response)
     # Batch 9, L6: Clear-Site-Data on logout (companion header).
     response.headers["Clear-Site-Data"] = '"cookies", "storage", "cache"'
@@ -1111,7 +1127,10 @@ def totp_regenerate_codes(body: PasswordIn, user: User = Depends(get_current_use
 
 
 @app.get(f"{V1}/auth/me")
-def me(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+def me(response: Response, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    # Batch 16, P5b: a successful /auth/me plants the readable session
+    # marker, so later visits can skip this call when logged out.
+    set_session_marker(response)
     # Batch 12, H3: the frontend needs to know whether the account has
     # a password (Google-only users do not) to offer set-password.
     return {"email": user.email, "cf_handle": _cf_handle(db, user),
@@ -1176,7 +1195,7 @@ async def handle_start(body: HandleIn, user: User = Depends(get_current_user),
     db.add(HandleVerification(
         user_id=user.id, handle=handle, handle_norm=handle.lower(),
         token_hash=hashlib.sha256(token.encode("utf-8")).hexdigest(),
-        expires_at=datetime.utcnow() + timedelta(minutes=60),
+        expires_at=utcnow_naive() + timedelta(minutes=60),
     ))
     db.commit()
     return {"handle": handle, "token": token, "expires_in_minutes": 60,
@@ -1195,7 +1214,7 @@ def handle_pending(user: User = Depends(get_current_user),
     start; starting again issues a new one."""
     row = (db.query(HandleVerification).filter_by(user_id=user.id)
            .order_by(HandleVerification.created_at.desc()).first())
-    if row is None or row.expires_at < datetime.utcnow():
+    if row is None or row.expires_at < utcnow_naive():
         return {"pending": None}
     return {"pending": {"handle": row.handle,
                         "expires_at": row.expires_at.isoformat(),
@@ -1213,7 +1232,7 @@ async def handle_confirm(body: HandleIn, user: User = Depends(get_current_user),
     row = (db.query(HandleVerification)
            .filter_by(user_id=user.id, handle_norm=handle.lower())
            .order_by(HandleVerification.created_at.desc()).first())
-    if row is None or row.expires_at < datetime.utcnow():
+    if row is None or row.expires_at < utcnow_naive():
         raise HTTPException(400, "No pending verification for this handle — start again")
     if row.attempts >= _HANDLE_MAX_ATTEMPTS:
         db.delete(row)
@@ -1341,7 +1360,7 @@ async def sync_stream(request: Request, user: User = Depends(get_current_user)):
                 # request's -- scope it to the stream owner, or the
                 # job reads below always return "never".
                 set_rls_user(db, user_id)
-                if db.query(User).get(user_id) is None:
+                if db.get(User, user_id) is None:
                     yield "event: error\ndata: " + json.dumps(
                         {"detail": "User not found"}) + "\n\n"
                     break
@@ -1384,13 +1403,16 @@ async def dashboard(user: User = Depends(get_current_user), db: Session = Depend
         return {"has_handle": False, "synced": False, "user": {"handle": None},
                 "stats": None, "rating_history": [], "today_plan": {"problems": [], "revisions": []},
                 "tag_strengths": [], "heatmap": [], "recent": [],
-                "cumulative": [], "recent_total": 0}
+                "cumulative": [], "total_submissions": 0}
     solved = len(services.solved_problem_ids(db, user.id))
     due = services.revision_list(db, user.id, "due")
+    # Batch 16, L23: tag_stats runs once here and is handed to
+    # recommend (via weak_tags) instead of running 3x per load.
+    tag_strengths = services.tag_stats(db, user.id)
     recs = []
     try:
         problems = await cf.problemset()
-        recs = services.recommend(db, user, problems, limit=3)
+        recs = services.recommend(db, user, problems, limit=3, stats=tag_strengths)
     except CFError:
         recs = []
     return {
@@ -1402,11 +1424,11 @@ async def dashboard(user: User = Depends(get_current_user), db: Session = Depend
                   "revisions_due": len(due)},
         "rating_history": await _rating_history(handle),
         "today_plan": {"problems": recs, "revisions": due[:2]},
-        "tag_strengths": services.tag_stats(db, user.id),
+        "tag_strengths": tag_strengths,
         "heatmap": services.heatmap(db, user.id, weeks=None),
         "recent": services.recent_submissions(db, user.id),
         "cumulative": services.cumulative_solved(db, user.id),
-        "recent_total": db.query(Submission).filter_by(user_id=user.id).count(),
+        "total_submissions": db.query(Submission).filter_by(user_id=user.id).count(),
     }
 
 
@@ -1499,7 +1521,7 @@ def ml_retrain(user: User = Depends(get_current_user),
     per user per hour, plus a global minimum gap, so retraining cannot
     be used for CPU exhaustion."""
     global _last_retrain_finished_at
-    now = datetime.utcnow()
+    now = utcnow_naive()
     if user.last_retrain_at is not None:
         elapsed = (now - user.last_retrain_at).total_seconds()
         if elapsed < RETRAIN_COOLDOWN_S:
@@ -1518,17 +1540,22 @@ def ml_retrain(user: User = Depends(get_current_user),
                 429, "Another retrain just finished — "
                      f"try again in {retry} seconds",
                 headers={"Retry-After": str(retry)})
-    user.last_retrain_at = now
-    db.commit()
     result = ml.train_model(db)
     _last_retrain_finished_at = time.monotonic()
+    # Batch 16, L1: the cooldown stamps only after a SUCCESSFUL
+    # retrain — stamping before training meant a failed retrain
+    # still locked the user out for an hour.
+    user.last_retrain_at = utcnow_naive()
+    db.commit()
     return _scoped_ml_payload(result, _cf_handle(db, user))
 
 
 @app.get(f"{V1}/ml/predictions")
 async def ml_predictions(
         user: User = Depends(get_current_user), db: Session = Depends(get_db),
-        limit: int = Query(24, ge=1, le=50)):
+        limit: int = Query(24, ge=1, le=50),
+        tag: str | None = None, min_rating: int | None = None,
+        max_rating: int | None = None):
     """Recommendations with a solvability probability each. The model
     trains lazily on first call (demo + your data)."""
     if _cf_handle(db, user) is None:
@@ -1537,7 +1564,10 @@ async def ml_predictions(
         problems = await cf.problemset()
     except CFError as exc:
         raise HTTPException(502, f"Codeforces didn't respond: {exc}")
-    recs = services.recommend(db, user, problems, limit=limit)
+    # Batch 16, L12: the Practice filters reach the recommender —
+    # the old code scored only the top-24 unfiltered picks.
+    recs = services.recommend(db, user, problems, limit=limit, tag=tag,
+                              min_rating=min_rating, max_rating=max_rating)
     result = ml.predict_for_user(db, user, recs, handle=_cf_handle(db, user))
     by_key = {(p["contest_id"], p["index"]): p["probability"]
               for p in result["predictions"]}
@@ -1618,6 +1648,26 @@ def _ics_escape(text: str) -> str:
             .replace(",", "\\,").replace("\n", "\\n"))
 
 
+def _ics_fold(line: str) -> list[str]:
+    """Fold one .ics line at 75 octets (RFC 5545 §3.1): continuation
+    lines start with a single space. Counts OCTETS, so a multi-byte
+    character is never split (Batch 16, L16)."""
+    if len(line.encode("utf-8")) <= 75:
+        return [line]
+    parts: list[str] = []
+    cur = ""
+    cur_len = 0
+    for ch in line:
+        n = len(ch.encode("utf-8"))
+        if cur_len + n > 75:
+            parts.append(cur)
+            cur, cur_len = " ", 1
+        cur += ch
+        cur_len += n
+    parts.append(cur)
+    return parts
+
+
 @app.get(f"{V1}/calendar/export.ics")
 async def export_calendar_ics(user: User = Depends(get_current_user)):
     """Upcoming Codeforces contests as an .ics file (batch 5)."""
@@ -1626,7 +1676,7 @@ async def export_calendar_ics(user: User = Depends(get_current_user)):
         contests = await cf.contest_list()
     except CFError as exc:
         raise HTTPException(502, f"Codeforces didn't respond: {exc}")
-    now = datetime.utcnow().strftime("%Y%m%dT%H%M%SZ")
+    now = utcnow_naive().strftime("%Y%m%dT%H%M%SZ")
     lines = ["BEGIN:VCALENDAR", "VERSION:2.0",
              "PRODID:-//Rung//Codeforces Contests//EN",
              "CALSCALE:GREGORIAN", "METHOD:PUBLISH"]
@@ -1637,8 +1687,8 @@ async def export_calendar_ics(user: User = Depends(get_current_user)):
         if start is None:
             continue
         duration = c.get("durationSeconds") or 0
-        dtstart = datetime.utcfromtimestamp(start).strftime("%Y%m%dT%H%M%SZ")
-        dtend = datetime.utcfromtimestamp(start + duration).strftime("%Y%m%dT%H%M%SZ")
+        dtstart = utcfromtimestamp_naive(start).strftime("%Y%m%dT%H%M%SZ")
+        dtend = utcfromtimestamp_naive(start + duration).strftime("%Y%m%dT%H%M%SZ")
         lines += ["BEGIN:VEVENT",
                   f"UID:contest-{c.get('id')}@rung",
                   f"DTSTAMP:{now}",
@@ -1648,7 +1698,8 @@ async def export_calendar_ics(user: User = Depends(get_current_user)):
                   f"URL:https://codeforces.com/contest/{c.get('id')}",
                   "END:VEVENT"]
     lines.append("END:VCALENDAR")
-    return Response(content="\r\n".join(lines) + "\r\n",
+    folded = [piece for line in lines for piece in _ics_fold(line)]
+    return Response(content="\r\n".join(folded) + "\r\n",
                     media_type="text/calendar",
                     headers={"Content-Disposition":
                              'attachment; filename="codeforces-contests.ics"'})
@@ -1802,16 +1853,38 @@ async def _contest_name_map() -> dict[int, str]:
             if isinstance(c.get("id"), int)}
 
 
-async def _require_known_contest(contest_id: int) -> str | None:
-    """Contest name for a known contest. 404 when the contest is unknown
-    to Codeforces, 502 when Codeforces does not respond."""
+async def _contest_name_or_cached(db: Session, user: User,
+                                  contest_id: int) -> tuple[str | None, bool]:
+    """(name, cf_reachable). Name from Codeforces first; when CF is
+    down, the name in the user's own rating history (Batch 16, L8) —
+    a post-mortem for a contest the user played must not die just
+    because Codeforces is unreachable right now."""
     try:
         contests = await cf.contest_list()
-    except CFError as exc:
-        raise HTTPException(502, f"Codeforces didn't respond: {exc}")
-    for c in contests:
-        if c.get("id") == contest_id:
-            return c.get("name")
+    except CFError:
+        contests = None
+    if contests is not None:
+        for c in contests:
+            if c.get("id") == contest_id:
+                return c.get("name"), True
+        return None, True  # CF answered; the contest is genuinely unknown
+    row = (db.query(RatingHistory)
+           .filter_by(user_id=user.id, contest_id=contest_id).first())
+    return (row.contest_name if row else None), False
+
+
+async def _require_known_contest(contest_id: int, db: Session,
+                               user: User) -> str | None:
+    """Contest name for a known contest. 404 when the contest is unknown
+    to Codeforces AND to the user's own rating history; 502 only when
+    Codeforces does not respond and the user has no local record of it
+    (Batch 16, L8 — a cached post-mortem survives a CF outage)."""
+    name, cf_ok = await _contest_name_or_cached(db, user, contest_id)
+    if name is not None:
+        return name
+    if not cf_ok:
+        raise HTTPException(502, "Codeforces didn't respond and this contest"
+                            " is not in your rating history")
     raise HTTPException(404, "Contest not found on Codeforces")
 
 
@@ -1846,7 +1919,7 @@ async def get_postmortem(contest_id: int,
     report (e.g. Round 1138 for a user who did not play it)."""
     if _cf_handle(db, user) is None:
         raise HTTPException(400, "Connect your Codeforces handle first")
-    name = await _require_known_contest(contest_id)
+    name = await _require_known_contest(contest_id, db, user)
     return services.postmortem(db, user.id, contest_id, name)
 
 
@@ -1856,7 +1929,7 @@ async def get_postmortem_analysis(contest_id: int,
                                  db: Session = Depends(get_db)):
     if _cf_handle(db, user) is None:
         raise HTTPException(400, "Connect your Codeforces handle first")
-    await _require_known_contest(contest_id)
+    await _require_known_contest(contest_id, db, user)
     row = postmortem_ai.get_analysis(db, user.id, contest_id)
     return {
         "analysis": row.text if row else None,
@@ -1875,7 +1948,7 @@ async def post_postmortem_analysis(contest_id: int, body: PostmortemAnalysisIn,
                                   db: Session = Depends(get_db)):
     if _cf_handle(db, user) is None:
         raise HTTPException(400, "Connect your Codeforces handle first")
-    name = await _require_known_contest(contest_id)
+    name = await _require_known_contest(contest_id, db, user)
     report = services.postmortem(db, user.id, contest_id, name)
     lang = body.lang if body.lang in ("en", "bn") else "en"
     try:
@@ -1930,6 +2003,10 @@ def disconnect_handle(user: User = Depends(get_current_user),
     if account is None:
         raise HTTPException(400, "No handle connected")
     db.delete(account)
+    # Batch 16, L6: the rating belongs to the handle — disconnecting
+    # it must clear it, or the dashboard keeps showing a stale rating
+    # for a user with no handle.
+    user.current_rating = None
     db.commit()
     return {"ok": True}
 
@@ -1944,7 +2021,7 @@ def public_profile(handle: str, request: Request, db: Session = Depends(get_db))
     account = db.query(CfAccount).filter_by(handle_norm=handle.lower()).first()
     if account is None:
         raise HTTPException(404, "Profile not found")
-    user = db.query(User).get(account.user_id)
+    user = db.get(User, account.user_id)
     if user is None or not user.public_profile:
         raise HTTPException(404, "Profile not found")
     # Batch 7 (RLS): the user opted in to a public profile -- scope
@@ -1995,19 +2072,33 @@ def delete_account(response: Response, body: PasswordIn,
 
 
 # ---------- export ----------
+def _dedupe_revisions(rows: list[dict]) -> list[dict]:
+    """Export concatenates the due/upcoming/done lists, and a revision
+    can sit in more than one (Batch 16, L5) — dedupe by id, first wins."""
+    seen: set = set()
+    out = []
+    for row in rows:
+        if row["id"] in seen:
+            continue
+        seen.add(row["id"])
+        out.append(row)
+    return out
+
+
 @app.get(f"{V1}/export")
 def export_data(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     subs = db.query(Submission).filter_by(user_id=user.id).all()
     return {
         "handle": _cf_handle(db, user), "email": user.email,
-        "exported_at": datetime.utcnow().isoformat(),
+        "exported_at": utcnow_naive().isoformat(),
         "submissions": [
             {"cf_id": s.cf_submission_id, "verdict": s.verdict,
              "submitted_at": s.submitted_at.isoformat()} for s in subs],
         "tag_stats": services.tag_stats(db, user.id),
-        "revisions": services.revision_list(db, user.id, "due")
-        + services.revision_list(db, user.id, "upcoming")
-        + services.revision_list(db, user.id, "done"),
+        "revisions": _dedupe_revisions(
+            services.revision_list(db, user.id, "due")
+            + services.revision_list(db, user.id, "upcoming")
+            + services.revision_list(db, user.id, "done")),
         "rating_history": [
             {"contest_id": r.contest_id, "contest_name": r.contest_name,
              "old_rating": r.old_rating, "new_rating": r.rating,
@@ -2035,23 +2126,35 @@ def export_data(user: User = Depends(get_current_user), db: Session = Depends(ge
 
 # ---------- demo (no auth, read-only, honestly labelled) ----------
 @app.get(f"{V1}/demo/dashboard")
-def demo_dashboard():
+def demo_dashboard(request: Request):
+    # Batch 16, L27: demo endpoints are public — one shared
+    # per-IP bucket, same shape as the public profile.
+    ratelimit.check_endpoint_allowed("demo", _client_ip(request))
     return seed.dashboard_payload()
 
 
 @app.get(f"{V1}/demo/recommendations")
-def demo_recommendations():
+def demo_recommendations(request: Request):
+    # Batch 16, L27: demo endpoints are public — one shared
+    # per-IP bucket, same shape as the public profile.
+    ratelimit.check_endpoint_allowed("demo", _client_ip(request))
     return seed.RECOMMENDATIONS
 
 
 @app.get(f"{V1}/demo/ml/status")
-def demo_ml_status():
+def demo_ml_status(request: Request):
+    # Batch 16, L27: demo endpoints are public — one shared
+    # per-IP bucket, same shape as the public profile.
+    ratelimit.check_endpoint_allowed("demo", _client_ip(request))
     # Demo: aggregate counts only, no per-user sources (audit F9).
     return _scoped_ml_payload(ml.model_status(None), None)
 
 
 @app.get(f"{V1}/demo/ml/predictions")
-def demo_ml_predictions(limit: int = Query(24, ge=1, le=50)):
+def demo_ml_predictions(request: Request, limit: int = Query(24, ge=1, le=50)):
+    # Batch 16, L27: demo endpoints are public — one shared
+    # per-IP bucket, same shape as the public profile.
+    ratelimit.check_endpoint_allowed("demo", _client_ip(request))
     """Demo recommendations with a solvability probability each."""
     recs = seed.RECOMMENDATIONS[:limit]
     result = ml.predict_for_demo(recs)
@@ -2067,22 +2170,34 @@ def demo_ml_predictions(limit: int = Query(24, ge=1, le=50)):
 
 
 @app.get(f"{V1}/demo/revisions")
-def demo_revisions():
+def demo_revisions(request: Request):
+    # Batch 16, L27: demo endpoints are public — one shared
+    # per-IP bucket, same shape as the public profile.
+    ratelimit.check_endpoint_allowed("demo", _client_ip(request))
     return seed.REVISIONS
 
 
 @app.get(f"{V1}/demo/analytics")
-def demo_analytics():
+def demo_analytics(request: Request):
+    # Batch 16, L27: demo endpoints are public — one shared
+    # per-IP bucket, same shape as the public profile.
+    ratelimit.check_endpoint_allowed("demo", _client_ip(request))
     return seed.analytics_payload()
 
 
 @app.get(f"{V1}/demo/analytics/failures")
-def demo_analytics_failures():
+def demo_analytics_failures(request: Request):
+    # Batch 16, L27: demo endpoints are public — one shared
+    # per-IP bucket, same shape as the public profile.
+    ratelimit.check_endpoint_allowed("demo", _client_ip(request))
     return seed.failure_patterns_payload()
 
 
 @app.get(f"{V1}/demo/calendar")
-def demo_calendar(year: int = Query(...), month: int = Query(...)):
+def demo_calendar(request: Request, year: int = Query(...), month: int = Query(...)):
+    # Batch 16, L27: demo endpoints are public — one shared
+    # per-IP bucket, same shape as the public profile.
+    ratelimit.check_endpoint_allowed("demo", _client_ip(request))
     if month < 1 or month > 12:
         raise HTTPException(400, "Month must be 1..12")
     if year < 2000 or year > 2100:
@@ -2091,7 +2206,10 @@ def demo_calendar(year: int = Query(...), month: int = Query(...)):
 
 
 @app.get(f"{V1}/demo/calendar/day")
-def demo_calendar_day(day: str = Query(...)):
+def demo_calendar_day(request: Request, day: str = Query(...)):
+    # Batch 16, L27: demo endpoints are public — one shared
+    # per-IP bucket, same shape as the public profile.
+    ratelimit.check_endpoint_allowed("demo", _client_ip(request))
     try:
         d = date.fromisoformat(day)
     except ValueError:
@@ -2100,17 +2218,26 @@ def demo_calendar_day(day: str = Query(...)):
 
 
 @app.get(f"{V1}/demo/reports/weekly")
-def demo_weekly_report():
+def demo_weekly_report(request: Request):
+    # Batch 16, L27: demo endpoints are public — one shared
+    # per-IP bucket, same shape as the public profile.
+    ratelimit.check_endpoint_allowed("demo", _client_ip(request))
     return seed.weekly_report_payload()
 
 
 @app.get(f"{V1}/demo/postmortems")
-def demo_postmortems():
+def demo_postmortems(request: Request):
+    # Batch 16, L27: demo endpoints are public — one shared
+    # per-IP bucket, same shape as the public profile.
+    ratelimit.check_endpoint_allowed("demo", _client_ip(request))
     return seed.postmortems_list_payload()
 
 
 @app.get(f"{V1}/demo/postmortems/latest")
-def demo_latest_postmortem():
+def demo_latest_postmortem(request: Request):
+    # Batch 16, L27: demo endpoints are public — one shared
+    # per-IP bucket, same shape as the public profile.
+    ratelimit.check_endpoint_allowed("demo", _client_ip(request))
     items = seed.postmortems_list_payload()
     if not items:
         raise HTTPException(404, "No contest submissions yet")
@@ -2119,14 +2246,20 @@ def demo_latest_postmortem():
 
 
 @app.get(f"{V1}/demo/postmortems/{{contest_id}}")
-def demo_postmortem(contest_id: int):
+def demo_postmortem(request: Request, contest_id: int):
+    # Batch 16, L27: demo endpoints are public — one shared
+    # per-IP bucket, same shape as the public profile.
+    ratelimit.check_endpoint_allowed("demo", _client_ip(request))
     report = seed.postmortem_payload(contest_id)
     if report is None:
         raise HTTPException(404, "Contest not found in the demo data")
     return report
 
 @app.get(f"{V1}/demo/problems/{{contest_id}}/{{index}}")
-def demo_problem_detail(contest_id: int, index: str):
+def demo_problem_detail(request: Request, contest_id: int, index: str):
+    # Batch 16, L27: demo endpoints are public — one shared
+    # per-IP bucket, same shape as the public profile.
+    ratelimit.check_endpoint_allowed("demo", _client_ip(request))
     detail = seed.problem_detail_payload(contest_id, index)
     if detail is None:
         raise HTTPException(404, "Problem not found")
@@ -2134,11 +2267,17 @@ def demo_problem_detail(contest_id: int, index: str):
 
 
 @app.get(f"{V1}/demo/settings")
-def demo_settings():
+def demo_settings(request: Request):
+    # Batch 16, L27: demo endpoints are public — one shared
+    # per-IP bucket, same shape as the public profile.
+    ratelimit.check_endpoint_allowed("demo", _client_ip(request))
     return seed.settings_payload()
 
 
 @app.get(f"{V1}/demo/export")
-def demo_export():
+def demo_export(request: Request):
+    # Batch 16, L27: demo endpoints are public — one shared
+    # per-IP bucket, same shape as the public profile.
+    ratelimit.check_endpoint_allowed("demo", _client_ip(request))
     return seed.export_payload()
 

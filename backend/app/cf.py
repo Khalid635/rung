@@ -74,8 +74,11 @@ class CFClient:
                 data = resp.json()
                 if data.get("status") == "OK":
                     return data["result"]
-                # "FAILED" — e.g. call limit exceeded, bad handle. Back off.
-                last_err = CFError(data.get("comment", "Codeforces API failed"))
+                # "FAILED" — e.g. bad handle, call limit exceeded. Never
+                # retried (Batch 16, L17): retrying a bad handle 3x is
+                # pure hammering. Transient failures surface as httpx /
+                # JSON errors below and still get the backoff retries.
+                raise CFError(data.get("comment", "Codeforces API failed"))
             except (httpx.HTTPError, ValueError) as exc:
                 last_err = CFError(str(exc))
             if attempt < retries - 1:

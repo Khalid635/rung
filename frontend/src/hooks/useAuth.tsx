@@ -10,6 +10,7 @@ import {
   apiOrigin,
   clearCsrfToken,
   clearLegacyTokens,
+  hasSessionMarker,
   setCsrfToken,
 } from '../api/client';
 import type {
@@ -64,6 +65,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const refresh = useCallback(async () => {
     clearLegacyTokens();
+    // Batch 16, P5b: no session marker => certainly logged out.
+    // Skip the boot /auth/me call (and the 401 -> refresh cascade).
+    if (!hasSessionMarker()) {
+      setUser(null);
+      setLoading(false);
+      return;
+    }
     try {
       const me = await api.me();
       setUser(me);

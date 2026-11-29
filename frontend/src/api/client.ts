@@ -256,6 +256,15 @@ export interface HandlePendingResponse {
   pending: { handle: string; expires_at: string; attempts_left: number } | null;
 }
 
+/* Batch 16, P5b: readable session marker set by login / refresh /
+   /auth/me. The boot /auth/me call is skipped entirely when it is
+   absent — a logged-out visitor never pays the 401 + refresh cost. */
+export function hasSessionMarker(): boolean {
+  if (typeof document === 'undefined') return false;
+  return document.cookie.split(';').some((c) => c.trim().startsWith('cp_session='));
+}
+
+
 export const api = {
   health: () => request<{ status: string }>(`${V1}/health`),
   register: (email: string, password: string, turnstileToken?: string) =>
@@ -401,8 +410,17 @@ export const api = {
   mlStatus: () => request<MlStatus>(`${V1}/ml/status`),
   retrainModel: () =>
     request<MlStatus>(`${V1}/ml/retrain`, { method: 'POST' }),
-  mlPredictions: (limit = 24) =>
-    request<MlPredictionsResponse>(`${V1}/ml/predictions?limit=${limit}`),
+  /* Batch 16, L12: the Practice filters reach the backend — the old
+     call scored only the top-24 unfiltered picks. */
+  mlPredictions: (limit = 24,
+                  filters: { tag?: string; min_rating?: number; max_rating?: number } = {}) => {
+    const q = new URLSearchParams();
+    q.set('limit', String(limit));
+    if (filters.tag) q.set('tag', filters.tag);
+    if (filters.min_rating !== undefined) q.set('min_rating', String(filters.min_rating));
+    if (filters.max_rating !== undefined) q.set('max_rating', String(filters.max_rating));
+    return request<MlPredictionsResponse>(`${V1}/ml/predictions?${q.toString()}`);
+  },
   revisions: (tab: 'due' | 'upcoming' | 'done') =>
     request<RevisionItem[]>(`${V1}/revisions?tab=${tab}`),
   revisionCounts: () =>

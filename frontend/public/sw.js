@@ -25,7 +25,6 @@ const ALL_CACHES = [SHELL_CACHE, ASSETS_CACHE];
 const PRECACHE_URLS = [
   '/',
   '/index.html',
-  '/compass.svg',
   '/manifest.webmanifest',
   '/fonts/Manrope.woff2',
   '/fonts/Michroma.woff2',
@@ -77,7 +76,7 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(cacheFirst(request, ASSETS_CACHE));
     return;
   }
-  if (url.pathname.startsWith('/fonts/') || url.pathname === '/compass.svg') {
+  if (url.pathname.startsWith('/fonts/')) {
     event.respondWith(cacheFirst(request, SHELL_CACHE));
     return;
   }

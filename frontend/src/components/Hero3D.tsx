@@ -2,8 +2,9 @@
    first paint, the prefers-reduced-motion render, and the no-WebGL /
    context-lost fallback. The canvas layer is pointer-events-none; mouse
    parallax is read from window pointer moves. The demand loop pauses
-   while the hero is off-screen and restarts on return. */
-import { Suspense, lazy, useEffect, useRef, useState } from 'react';
+   while the hero is off-screen and restarts on return — and after 8 s
+   with no pointer activity over the hero; any pointer move over it resumes. */
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import HeroPoster from './HeroPoster';
 import type { HeroPointer } from './HeroScene';
 import type { Theme } from '../hooks/useTheme';
@@ -26,6 +27,30 @@ export default function Hero3D({ theme }: { theme: Theme }) {
   const pausedRef = useRef(false);
   const invalidateRef = useRef<(() => void) | null>(null);
   const boxRef = useRef<HTMLDivElement>(null);
+  const idleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const visibleRef = useRef(true);
+
+  /* Batch 16, P1: pause the demand loop after 8 s with no pointer
+     activity over the hero while it is visible. Any pointer move over
+     the hero, a return to the tab, or scrolling back resumes it with
+     one kick frame. The visual is unchanged — the still frame keeps
+     the last pose (drift is only ±0.04 rad while it runs). */
+  const armIdleTimer = useCallback(() => {
+    if (idleTimerRef.current) clearTimeout(idleTimerRef.current);
+    idleTimerRef.current = setTimeout(() => {
+      pausedRef.current = true;
+    }, 8000);
+  }, []);
+
+  const resume = useCallback(() => {
+    if (!visibleRef.current) return;
+    if (idleTimerRef.current) clearTimeout(idleTimerRef.current);
+    if (pausedRef.current) {
+      pausedRef.current = false;
+      invalidateRef.current?.();
+    }
+    armIdleTimer();
+  }, [armIdleTimer]);
 
   useEffect(() => {
     const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -42,13 +67,19 @@ export default function Hero3D({ theme }: { theme: Theme }) {
       const x = ((e.clientX - r.left) / r.width) * 2 - 1;
       const y = ((e.clientY - r.top) / r.height) * 2 - 1;
       pointerRef.current = { x: Math.max(-1, Math.min(1, x)), y: Math.max(-1, Math.min(1, y)) };
+      // Pointer activity over the hero resumes the loop.
+      if (e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom) {
+        resume();
+      }
     };
     const onLeave = () => {
       pointerRef.current = { x: 0, y: 0 };
     };
+    armIdleTimer();
     window.addEventListener('pointermove', onMove);
     document.documentElement.addEventListener('pointerleave', onLeave);
     return () => {
+      if (idleTimerRef.current) clearTimeout(idleTimerRef.current);
       window.removeEventListener('pointermove', onMove);
       document.documentElement.removeEventListener('pointerleave', onLeave);
     };
@@ -61,14 +92,35 @@ export default function Hero3D({ theme }: { theme: Theme }) {
     if (!el || !('IntersectionObserver' in window)) return;
     const io = new IntersectionObserver(
       ([entry]) => {
-        pausedRef.current = !entry.isIntersecting;
-        if (entry.isIntersecting) invalidateRef.current?.();
+        visibleRef.current = entry.isIntersecting;
+        if (entry.isIntersecting) {
+          resume();
+        } else {
+          pausedRef.current = true;
+          if (idleTimerRef.current) clearTimeout(idleTimerRef.current);
+        }
       },
       { threshold: 0 },
     );
     io.observe(el);
     return () => io.disconnect();
   }, [mode]);
+
+  /* Pause while the tab is hidden; resume on return. */
+  useEffect(() => {
+    if (mode !== 'canvas') return;
+    const onVis = () => {
+      if (document.hidden) {
+        pausedRef.current = true;
+        if (idleTimerRef.current) clearTimeout(idleTimerRef.current);
+      } else {
+        resume();
+      }
+    };
+    document.addEventListener('visibilitychange', onVis);
+    return () => document.removeEventListener('visibilitychange', onVis);
+  }, [mode, resume]);
+
 
   const showCanvas = mode === 'canvas' && !lost;
   return (

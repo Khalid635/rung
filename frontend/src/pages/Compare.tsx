@@ -5,7 +5,7 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Users } from 'lucide-react';
-import { api } from '../api/client';
+import { api, ApiError } from '../api/client';
 import { useLanguage } from '../i18n';
 import { Button, Card, EmptyState, Input, Skeleton } from '../components/ui';
 
@@ -30,7 +30,7 @@ export default function Compare() {
   const rows = [
     { label: t.profileRating, av: a?.stats?.rating ?? null, bv: b?.current_rating ?? null },
     { label: t.profileSolved, av: a?.stats?.solved ?? null, bv: b?.solved ?? null },
-    { label: t.profileAttempted, av: a?.recent_total ?? null, bv: b?.attempted ?? null },
+    { label: t.profileAttempted, av: a?.total_submissions ?? null, bv: b?.attempted ?? null },
     { label: t.profileStreak, av: a?.stats?.streak ?? null, bv: b?.current_streak ?? null },
   ];
   const aTags = [...(a?.tag_strengths ?? [])]
@@ -64,8 +64,19 @@ export default function Compare() {
       ) : theirs.isError || !b ? (
         <EmptyState
           icon={<Users size={28} aria-hidden />}
-          title={t.compareNotPublic(handle)}
-          text={t.profilePrivateHint}
+          title={
+            theirs.error instanceof ApiError && theirs.error.status !== 404
+              ? t.compareLoadError
+              : t.compareNotPublic(handle)
+          }
+          text={
+            theirs.error instanceof ApiError && theirs.error.status !== 404
+              ? t.somethingWrong
+              : t.profilePrivateHint
+          }
+          // Batch 16, L34: a 404 means 'not public' (or no such
+          // user); any other failure is a load error, not a
+          // verdict on the user's privacy setting.
         />
       ) : (
         <>

@@ -144,7 +144,7 @@ export interface DashboardData {
   heatmap: HeatDay[];
   recent: SubmissionRow[];
   cumulative: CumulativePoint[];
-  recent_total: number;
+  total_submissions: number;
   has_handle: boolean;
   synced: boolean;
   demo?: boolean;

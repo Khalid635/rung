@@ -20,6 +20,10 @@ export default function ProblemDetail({ demo = false }: { demo?: boolean }) {
   const { contestId, index } = useParams<{ contestId: string; index: string }>();
   const cid = Number(contestId ?? 0);
   const idx = index ?? '';
+  // Batch 16, L36: a non-numeric contest id (or empty index) used to
+  // leave the query disabled forever — an eternal skeleton. Treat it
+  // as a bad URL and show the not-found state instead.
+  const badUrl = !Number.isInteger(cid) || cid <= 0 || idx === '';
 
   const query = useQuery({
     queryKey: demo ? ['demo-problem', cid, idx] : ['problem', cid, idx],
@@ -86,6 +90,26 @@ export default function ProblemDetail({ demo = false }: { demo?: boolean }) {
       void qc.invalidateQueries({ queryKey: ['problem', cid, idx] });
     },
   });
+
+  if (badUrl) {
+    return (
+      <Card>
+        <EmptyState
+          icon={<X size={40} aria-hidden />}
+          title={t.notFoundTitle}
+          text={t.notFoundText}
+          action={
+            <Link to="/app/practice">
+              <Button>
+                <ArrowUpRight size={14} aria-hidden /> {t.navPractice}
+              </Button>
+            </Link>
+          }
+        />
+      </Card>
+    );
+  }
+
 
   if (query.isPending) {
     return (

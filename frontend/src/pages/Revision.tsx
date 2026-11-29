@@ -19,6 +19,7 @@ export default function Revision({ demo = false }: { demo?: boolean }) {
   const [tab, setTab] = useState<Tab>('due');
   const [index, setIndex] = useState(0);
   const [reviewed, setReviewed] = useState<Record<number, Result>>({});
+  const [reviewedInterval, setReviewedInterval] = useState<Record<number, number>>({});
 
   const countsQuery = useQuery({
     queryKey: demo ? ['demo-revision-counts'] : ['revision-counts'],
@@ -43,7 +44,10 @@ export default function Revision({ demo = false }: { demo?: boolean }) {
   const review = useMutation({
     mutationFn: ({ id, result }: { id: number; result: Result }) =>
       api.reviewRevision(id, result),
-    onSuccess: (_data, vars) => {
+    onSuccess: (data, vars) => {
+      // Batch 16, L11: the server returns the actual next interval —
+      // keep it, so the card shows the real next due, not a guess.
+      setReviewedInterval((r) => ({ ...r, [vars.id]: data.interval_days }));
       setReviewed((r) => ({ ...r, [vars.id]: vars.result }));
       void qc.invalidateQueries({ queryKey: ['revision-counts'] });
       void qc.invalidateQueries({ queryKey: ['revisions'] });
@@ -114,6 +118,7 @@ export default function Revision({ demo = false }: { demo?: boolean }) {
             revision={current}
             demo={demo}
             reviewed={reviewed[current.id] ?? null}
+            nextIntervalDays={reviewedInterval[current.id] ?? null}
             onReview={doReview}
           />
           {items.length > 1 && (
@@ -158,6 +163,11 @@ export default function Revision({ demo = false }: { demo?: boolean }) {
               ))}
             </ul>
           </Card>
+            {items.length > 10 && (
+              <p className="mt-2 text-center text-xs text-muted">
+                {t.showingUpcoming(10, items.length)}
+              </p>
+            )}
         </div>
       )}
 

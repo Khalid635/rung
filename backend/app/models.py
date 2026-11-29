@@ -18,6 +18,7 @@ Rules enforced here:
   is meaningless without the parent.
 """
 from datetime import datetime
+from .localtime import utcnow_naive
 
 from sqlalchemy import (
     JSON,
@@ -36,7 +37,7 @@ from .db import Base
 
 
 def _now():
-    return datetime.utcnow()
+    return utcnow_naive()
 
 
 class User(Base):

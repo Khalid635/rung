@@ -291,6 +291,7 @@ export default function Landing({ theme, toggleTheme }: { theme: Theme; toggleTh
   return (
     <div className="min-h-screen">
       <LandingHeader theme={theme} toggleTheme={toggleTheme} />
+      <main>
 
       {/* Hero — 3D compass backdrop (lazy canvas, static poster fallback) */}
       <section className="relative mx-auto max-w-[1280px] overflow-x-clip px-4 pb-14 pt-10 text-center md:px-6 md:pt-14">
@@ -386,8 +387,9 @@ export default function Landing({ theme, toggleTheme }: { theme: Theme; toggleTh
               <img
                 src="/showcase-dashboard-v2.webp"
                 alt={t.showcaseDashboardCaption}
-                loading="lazy"
-                className="h-[240px] w-full object-cover object-top sm:h-[340px]"
+                loading="eager"
+                fetchPriority="high"
+                className="h-auto w-full object-contain sm:h-[340px] sm:object-cover sm:object-top"
               />
             </Link>
             <p className="border-t border-border px-4 py-2 text-center text-xs text-muted">
@@ -638,6 +640,7 @@ export default function Landing({ theme, toggleTheme }: { theme: Theme; toggleTh
         </div>
       </section>
 
+      </main>
       {/* CTA + footer — tightened: no more empty black space below the CTA */}
       <footer className="border-t border-border">
         <div className="mx-auto max-w-[1280px] px-4 py-8 text-center md:px-6">

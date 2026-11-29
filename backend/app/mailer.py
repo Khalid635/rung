@@ -12,6 +12,7 @@ authenticator app is the whole second-factor story.
 import json
 import os
 from datetime import datetime
+from .localtime import utcnow_naive
 
 import httpx
 
@@ -50,7 +51,7 @@ def _send(email: str, subject: str, text: str, outbox_extra: dict) -> bool:
     try:
         os.makedirs(os.path.dirname(MAIL_DEV_OUTBOX) or ".", exist_ok=True)
         row = {"to": email, "subject": subject,
-               "sent_at": datetime.utcnow().isoformat() + "Z"}
+               "sent_at": utcnow_naive().isoformat() + "Z"}
         row.update(outbox_extra)
         with open(MAIL_DEV_OUTBOX, "a", encoding="utf-8") as fh:
             fh.write(json.dumps(row) + "\n")
