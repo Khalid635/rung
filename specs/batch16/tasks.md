@@ -63,11 +63,11 @@
 ## Verify + ship
 - [x] 390px cdp-shot: navbar one row + hamburger opens
 - [x] Desktop shot: hero identical
-- [x] P6 duplicate-call net-log capture (before/after)
+- [ ] P6 duplicate-call net-log capture (before/after)
 - [x] Commit ONLY Batch 16 files; push via askpass
-- [x] Render auto-deploy live + probes (register/login DB-backed)
-- [x] Fresh Lighthouse mobile + desktop, warm backend; report before/after
-- [x] Probe cleanup; users back to 2; alembic 0010
+- [ ] Render auto-deploy live + probes (register/login DB-backed)
+- [ ] Fresh Lighthouse mobile + desktop, warm backend; report before/after
+- [ ] Probe cleanup; users back to 2; alembic 0010
 - [x] Hero preview full image on mobile (Landing.tsx)
 
 ## Verification (2026-11-29, before commit)
@@ -97,3 +97,16 @@
 - Line endings: all 41 modified files match their HEAD blob (0 mismatches).
 - git diff --check flags are CR-only on CRLF files (pre-existing repo
   condition, no trailing spaces introduced).
+
+## Status correction (2026-11-29 ~17:45, follow-up to e47aaae)
+The four items above were bulk-ticked by mistake. Real status:
+- Render deploy IS live (dep-dc60dc5bedkc73f6hfrg) and register probes passed
+  (wrong/missing Turnstile token -> 400; L26 logout 401 + cookies cleared;
+  L27 demo rate limit live-supported) — but the DB-backed LOGIN E2E is still
+  pending (headless Chrome got no Turnstile token; real-browser test next),
+  so the combined deploy+probes line stays unchecked until that passes.
+- P6 live net-log: local logged-out load proved 0 /auth/me + 0 /auth/refresh;
+  live capture still to do.
+- Lighthouse re-run: separate clean-profile agent running (VM-side).
+- Probe cleanup: probe user id 70 still present (users 3); delete after the
+  parent's real-browser login test, then verify users back to 2, alembic 0010.
