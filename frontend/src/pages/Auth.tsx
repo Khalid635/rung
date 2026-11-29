@@ -4,7 +4,7 @@
    step when 2FA is on. Handle connect is a 2-step profile-token flow. */
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { CheckCircle2, Compass, Copy, ShieldCheck } from 'lucide-react';
 import { toast } from 'sonner';
 import { api, ApiError } from '../api/client';
@@ -219,6 +219,7 @@ function AuthPage({
     cookiesBlockedOrigin,
   } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [code, setCode] = useState('');
@@ -228,16 +229,16 @@ function AuthPage({
   const [info, setInfo] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  // Google sign-in with 2FA on: the callback page leaves the pre-token
-  // here so this page opens straight at the TOTP step.
+  // Google sign-in with 2FA on: the callback page passes the pre-token
+  // via router state (Batch 14, M5) so this page opens straight at the
+  // TOTP step. Router state does not persist across reloads — that is
+  // the documented design, not a regression.
   useEffect(() => {
-    if (sessionStorage.getItem('cp_google_totp') !== '1') return;
-    sessionStorage.removeItem('cp_google_totp');
-    const tok = sessionStorage.getItem('cp_google_pre_token');
+    const tok = (location.state as { preToken?: string } | null)?.preToken;
     if (!tok) return;
-    sessionStorage.removeItem('cp_google_pre_token');
     setPreToken(tok);
     setStep('totp');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   async function submit(e: FormEvent) {
@@ -494,7 +495,7 @@ function GoogleMark() {
    the user approves. Exchanges the code once (the ref guard also stops
    React StrictMode's double effect in dev from burning the single-use
    code) and lands on /app; a TOTP-enabled account is handed to the
-   login page's TOTP step via sessionStorage. */
+   login page's TOTP step via router state (Batch 14, M5). */
 export function GoogleCallbackPage() {
   const { t } = useLanguage();
   const { completeGoogleSignIn } = useAuth();
@@ -518,9 +519,7 @@ export function GoogleCallbackPage() {
       .then((res) => {
         if (cancelled) return;
         if ('totp_required' in res && res.pre_token) {
-          sessionStorage.setItem('cp_google_pre_token', res.pre_token);
-          sessionStorage.setItem('cp_google_totp', '1');
-          navigate('/login', { replace: true });
+          navigate('/login', { replace: true, state: { preToken: res.pre_token } });
           return;
         }
         navigate('/app', { replace: true });

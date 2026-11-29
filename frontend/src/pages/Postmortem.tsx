@@ -112,7 +112,11 @@ export default function Postmortem({ demo = false }: { demo?: boolean }) {
           animate
         />
         <StatCard
-          label={t.postmortemTimeSpent(d.time_spent_minutes ?? 0)}
+          label={
+            d.time_spent_minutes != null
+              ? t.postmortemTimeSpent(d.time_spent_minutes)
+              : t.postmortemTimeSpan
+          }
           value={d.time_spent_minutes != null ? `${d.time_spent_minutes}` : '—'}
           animate
         />

@@ -32,6 +32,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from . import audit, google_oauth, hints, mailer, ml, postmortem_ai, ratelimit, seed, services, sync as sync_engine, totp
+from .localtime import to_local_date
 from .auth import (
     CSRF_COOKIE,
     REFRESH_COOKIE,
@@ -78,6 +79,19 @@ from .models import (
 )
 
 V1 = "/api/v1"
+
+
+# Batch 14, M8: last mail-send failure (forgot-password / set-password /
+# verification-code). Informational only — /health reports it, but it
+# NEVER changes the status code.
+_MAIL_LAST_FAILURE_AT: str | None = None
+
+
+def _record_mail_failure(email: str, detail: str) -> None:
+    """Logs a failed mail send loudly and stamps the health field."""
+    global _MAIL_LAST_FAILURE_AT
+    _MAIL_LAST_FAILURE_AT = datetime.utcnow().isoformat()
+    audit.log("auth.mail_failed", email=email, detail=detail)
 
 
 def _run_migrations() -> None:
@@ -482,7 +496,12 @@ def health():
     finally:
         if db is not None:
             db.close()
-    return {"status": "ok", "service": "rung", "demo": True}
+    # Batch 14, M8: mail health is informational only — a mail outage
+    # must never mark the service unhealthy (render.yaml health-checks
+    # this endpoint).
+    return {"status": "ok", "service": "rung", "demo": True,
+            "mail": {"configured": bool(RESEND_API_KEY),
+                     "last_failure_at": _MAIL_LAST_FAILURE_AT}}
 
 
 _REGISTER_MESSAGE = ("If this email is new, check your inbox for the "
@@ -588,7 +607,7 @@ def cookie_probe(request: Request, response: Response):
 
 
 @app.post(f"{V1}/auth/register", status_code=status.HTTP_201_CREATED)
-def register(body: RegisterIn, db: Session = Depends(get_db)):
+def register(body: RegisterIn, request: Request, db: Session = Depends(get_db)):
     """Creates an UNVERIFIED account and emails a 6-digit code. The
     response is identical whether the email is new, already registered
     and unverified (a fresh code is sent), or already registered and
@@ -598,6 +617,10 @@ def register(body: RegisterIn, db: Session = Depends(get_db)):
     # Batch 6, N1: checked before the DB lookup, recorded on every
     # call that passes — exactly like resend-code, so no enumeration
     # oracle is introduced.
+    # Batch 14, M6: per-IP registration limit, checked before the DB
+    # lookup too (mass registration with distinct emails otherwise
+    # burns Argon2 + DB rows + Resend quota).
+    ratelimit.check_endpoint_allowed("auth/register", _client_ip(request))
     ratelimit.check_resend_allowed(body.email)
     ratelimit.record_resend(body.email)
     existing = db.query(User).filter_by(email=body.email).first()
@@ -623,6 +646,9 @@ def register(body: RegisterIn, db: Session = Depends(get_db)):
     if not sent and RESEND_API_KEY:
         # Production mailer failed: the account exists but the user has
         # no code — say so plainly instead of stranding them.
+        # Batch 14, M8: log it (the 503 itself stays — the caller is
+        # mid-signup, so no enumeration oracle here).
+        _record_mail_failure(body.email, "verification-code")
         raise HTTPException(
             503, "Could not send the verification email — try again")
     return {"email": body.email, "verification_required": True,
@@ -726,7 +752,11 @@ def forgot_password(body: ForgotPasswordIn, db: Session = Depends(get_db)):
     if user is not None:
         # Batch 7 (RLS): scope to the user before issuing a reset token.
         set_rls_user(db, user.id)
-        _issue_reset_token(db, user)
+        # Batch 14, M8: a failed send is logged loudly. The response
+        # stays generic — a 503 here would be an enumeration oracle
+        # during a mail outage.
+        if not _issue_reset_token(db, user):
+            _record_mail_failure(body.email, "forgot-password")
     return {"ok": True,
             "message": "If an account exists for this email, a reset link was sent."}
 
@@ -774,6 +804,9 @@ def set_password(user: User = Depends(get_current_user), db: Session = Depends(g
     ratelimit.record_forgot(user.email)
     sent = _issue_reset_token(db, user, send_fn=mailer.send_set_password)
     if not sent:
+        # Batch 14, M8: log the failure; the 503 itself is fine here
+        # (the caller is authenticated, so no oracle).
+        _record_mail_failure(user.email, "set-password")
         raise HTTPException(503, "Could not send the email — try again")
     return {"ok": True, "message": "A set-password link was sent to your email"}
 
@@ -1073,6 +1106,8 @@ async def handle_start(body: HandleIn, user: User = Depends(get_current_user),
     exists on Codeforces, then issues a one-time profile token. The
     user puts the token in an editable profile field and confirms in
     step 2. The token is shown once — starting again issues a new one."""
+    # Batch 14, M6: per-user limit, checked before the Codeforces call.
+    ratelimit.check_endpoint_allowed("auth/handle/start", str(user.id))
     handle = body.handle.strip()
     if not handle:
         raise HTTPException(400, "Handle is empty")
@@ -1177,6 +1212,13 @@ def start_sync(user: User = Depends(get_current_user),
                db: Session = Depends(get_db)):
     if _cf_handle(db, user) is None:
         raise HTTPException(400, "Connect your Codeforces handle first")
+    # Batch 14, M6: 60 s cooldown after a finished sync (done/failed).
+    # The pending/running -> 409 below still applies.
+    remaining = sync_engine.sync_cooldown_remaining(db, user.id)
+    if remaining > 0:
+        raise HTTPException(
+            429, "Sync was just run — wait a minute before syncing again",
+            headers={"Retry-After": str(remaining)})
     job = sync_engine.enqueue_sync(db, user.id)
     if job is None:
         raise HTTPException(409, "A sync is already running")
@@ -1457,7 +1499,9 @@ async def ml_predictions(
         rec = dict(rec)
         rec["solvability"] = by_key.get((rec["contest_id"], rec["index"]))
         out.append(rec)
-    return {"recommendations": out, "model": result["model"]}
+    # Batch 14, M7: disclose the assumed 1200 for unrated users.
+    return {"recommendations": out, "model": result["model"],
+            "rating_assumed": user.current_rating is None}
 
 
 # ---------- revisions ----------
@@ -1920,7 +1964,7 @@ def export_data(user: User = Depends(get_current_user), db: Session = Depends(ge
         "rating_history": [
             {"contest_id": r.contest_id, "contest_name": r.contest_name,
              "old_rating": r.old_rating, "new_rating": r.rating,
-             "date": r.rated_at.date().isoformat()}
+             "date": to_local_date(r.rated_at).isoformat()}
             for r in db.query(RatingHistory).filter_by(user_id=user.id)
             .order_by(RatingHistory.rated_at.asc()).all()],
         "preferences": services.list_preferences(db, user.id),
@@ -1971,7 +2015,8 @@ def demo_ml_predictions(limit: int = Query(24, ge=1, le=50)):
         rec = dict(rec)
         rec["solvability"] = by_key.get((rec["contest_id"], rec["index"]))
         out.append(rec)
-    return {"recommendations": out, "model": result["model"]}
+    return {"recommendations": out, "model": result["model"],
+            "rating_assumed": False}
 
 
 @app.get(f"{V1}/demo/revisions")

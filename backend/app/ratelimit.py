@@ -189,6 +189,9 @@ ENDPOINT_LIMITS: dict[str, tuple[int, int]] = {
     "settings/public-profile": (20, 3600),   # toggles per user / hour
     "calendar/export.ics": (30, 3600),       # downloads per user / hour
     "u/handle": (100, 3600),                 # public views per IP / hour
+    # Batch 14, M6: registration bursts + handle-check bursts.
+    "auth/register": (10, 3600),            # registrations per IP / hour
+    "auth/handle/start": (10, 3600),        # handle checks per user / hour
 }
 
 

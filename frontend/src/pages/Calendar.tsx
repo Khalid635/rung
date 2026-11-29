@@ -12,6 +12,12 @@ import { Button, Card, EmptyState, Skeleton } from '../components/ui';
 
 const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
+/* Local (device-timezone) YYYY-MM-DD — unlike toISOString(), which is
+   UTC and lands on the wrong day 00:00–05:59 Dhaka (Batch 14, M3). */
+function localIso(d: Date): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
 function heatLevel(count: number): number {
   if (count === 0) return 0;
   if (count === 1) return 1;
@@ -32,7 +38,7 @@ export default function Calendar({ demo = false }: { demo?: boolean }) {
   const now = new Date();
   const [year, setYear] = useState(now.getFullYear());
   const [month, setMonth] = useState(now.getMonth() + 1);
-  const [selected, setSelected] = useState<string | null>(now.toISOString().slice(0, 10));
+  const [selected, setSelected] = useState<string | null>(localIso(now));
 
   const icsExport = useMutation({
     mutationFn: api.exportCalendarIcs,
@@ -92,10 +98,10 @@ export default function Calendar({ demo = false }: { demo?: boolean }) {
     );
     const days = new Set<string>();
     const cursor = new Date();
-    const todayIso = cursor.toISOString().slice(0, 10);
+    const todayIso = localIso(cursor);
     if (!solved.has(todayIso)) cursor.setDate(cursor.getDate() - 1);
-    while (solved.has(cursor.toISOString().slice(0, 10))) {
-      days.add(cursor.toISOString().slice(0, 10));
+    while (solved.has(localIso(cursor))) {
+      days.add(localIso(cursor));
       cursor.setDate(cursor.getDate() - 1);
     }
     return days;
@@ -115,7 +121,7 @@ export default function Calendar({ demo = false }: { demo?: boolean }) {
     setMonth(m);
   };
 
-  const todayIso = now.toISOString().slice(0, 10);
+  const todayIso = localIso(now);
   const selectedDay = cells.find((c) => c !== null && c.date === selected) ?? null;
 
   return (

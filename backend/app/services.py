@@ -25,6 +25,7 @@ from datetime import date, datetime, timedelta
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
+from .localtime import local_day_window, to_local_date, today_local
 from .models import (
     CfAccount, DailyStat, Problem, ProblemNote, ProblemPreference,
     RatingHistory, Revision, Submission, SyncJob, User, WeeklyReport,
@@ -155,14 +156,14 @@ def attempted_problem_ids(db: Session, user_id: int) -> set[int]:
 def current_streak(db: Session, user_id: int) -> int:
     """Consecutive days (ending today or yesterday) with >= 1 accepted submission."""
     days = {
-        r[0].date()
+        to_local_date(r[0])
         for r in db.query(Submission.submitted_at)
         .filter(Submission.user_id == user_id, Submission.verdict == "OK")
         .all()
     }
     if not days:
         return 0
-    today = date.today()
+    today = today_local()
     cursor = today if today in days else today - timedelta(days=1)
     streak = 0
     while cursor in days:
@@ -182,19 +183,19 @@ def heatmap(db: Session, user_id: int, weeks: int | None = 26) -> list[dict]:
             .filter(Submission.user_id == user_id, Submission.verdict == "OK")
             .scalar()
         )
-        start = first.date() if first is not None else date.today()
+        start = to_local_date(first) if first is not None else today_local()
     else:
-        start = date.today() - timedelta(days=weeks * 7 - 1)
+        start = today_local() - timedelta(days=weeks * 7 - 1)
     counts: dict[str, int] = defaultdict(int)
     for (ts,) in db.query(Submission.submitted_at).filter(
         Submission.user_id == user_id,
         Submission.verdict == "OK",
-        Submission.submitted_at >= datetime.combine(start, datetime.min.time()),
+        Submission.submitted_at >= local_day_window(start)[0],
     ).all():
-        counts[ts.date().isoformat()] += 1
+        counts[to_local_date(ts).isoformat()] += 1
     days = []
     d = start
-    while d <= date.today():
+    while d <= today_local():
         days.append({"date": d.isoformat(), "count": counts.get(d.isoformat(), 0)})
         d += timedelta(days=1)
     return days
@@ -214,7 +215,7 @@ def cumulative_solved(db: Session, user_id: int) -> list[dict]:
     )
     per_day: dict[date, int] = {}
     for _pid, ts in rows:
-        day = ts.date()
+        day = to_local_date(ts)
         per_day[day] = per_day.get(day, 0) + 1
     days = sorted(per_day)
     if not days:
@@ -224,7 +225,7 @@ def cumulative_solved(db: Session, user_id: int) -> list[dict]:
     for d in days:
         total += per_day[d]
         points.append({"date": d.isoformat(), "solved": total})
-    today = date.today()
+    today = today_local()
     if days[-1] != today:
         points.append({"date": today.isoformat(), "solved": total})
     return points
@@ -912,7 +913,7 @@ DIFFICULTY_BUCKETS = [
 def longest_streak(db: Session, user_id: int) -> int:
     """Longest run of consecutive days with >= 1 accepted submission."""
     days = {
-        r[0].date()
+        to_local_date(r[0])
         for r in db.query(Submission.submitted_at)
         .filter(Submission.user_id == user_id, Submission.verdict == "OK")
         .all()
@@ -994,7 +995,7 @@ def contest_analysis(db: Session, user_id: int) -> list[dict]:
     by_day: dict = defaultdict(lambda: {"solved": set(), "attempted": set(),
                                         "tags": defaultdict(lambda: [0, 0])})
     for sub, prob in subs:
-        day = sub.submitted_at.date()
+        day = to_local_date(sub.submitted_at)
         cell = by_day[day]
         cell["attempted"].add(prob.id)
         if sub.verdict == "OK":
@@ -1009,7 +1010,7 @@ def contest_analysis(db: Session, user_id: int) -> list[dict]:
     for row in hist:
         old = row.old_rating if row.old_rating is not None else prev_rating
         delta = row.rating - old if old is not None else None
-        day = by_day.get(row.rated_at.date(), {"solved": set(), "attempted": set(),
+        day = by_day.get(to_local_date(row.rated_at), {"solved": set(), "attempted": set(),
                                                "tags": {}})
         weak_tags = [
             tag for tag, (s, a) in day["tags"].items()
@@ -1018,7 +1019,7 @@ def contest_analysis(db: Session, user_id: int) -> list[dict]:
         out.append({
             "contest_id": row.contest_id,
             "contest_name": row.contest_name,
-            "date": row.rated_at.date().isoformat(),
+            "date": to_local_date(row.rated_at).isoformat(),
             "old_rating": old,
             "new_rating": row.rating,
             "delta": delta,
@@ -1082,8 +1083,7 @@ def calendar_month(db: Session, user_id: int, year: int, month: int) -> dict:
 
 def day_submissions(db: Session, user_id: int, day: date) -> list[dict]:
     """All submissions on one calendar day, newest first."""
-    start = datetime.combine(day, datetime.min.time())
-    end = start + timedelta(days=1)
+    start, end = local_day_window(day)
     rows = (
         db.query(Submission, Problem)
         .join(Problem, Submission.problem_id == Problem.id)
@@ -1103,8 +1103,8 @@ def day_submissions(db: Session, user_id: int, day: date) -> list[dict]:
 
 def _week_stats(db: Session, user_id: int, monday: date) -> dict:
     """Solved/attempted UNIQUE problems + per-tag acceptance for one week."""
-    start = datetime.combine(monday, datetime.min.time())
-    end = start + timedelta(days=7)
+    start = local_day_window(monday)[0]
+    end = local_day_window(monday + timedelta(days=7))[0]
     rows = (
         db.query(Submission, Problem)
         .join(Problem, Submission.problem_id == Problem.id)
@@ -1144,7 +1144,7 @@ def _week_stats(db: Session, user_id: int, monday: date) -> dict:
 def weekly_report(db: Session, user_id: int) -> dict:
     """Current week's report, computed live from submissions (always fresh),
     plus the previous week for movement and the stored archive."""
-    today = date.today()
+    today = today_local()
     monday = _week_monday(today)
     prev_monday = monday - timedelta(days=7)
     current = _week_stats(db, user_id, monday)
@@ -1254,7 +1254,7 @@ def save_note(db: Session, user_id: int, contest_id: int, index: str,
 def settings_data(db: Session, user: User) -> dict:
     """Settings page payload, including this week's goal progress."""
     account = get_cf_account(db, user.id)
-    monday = _week_monday(date.today())
+    monday = _week_monday(today_local())
     week = _week_stats(db, user.id, monday)
     return {
         "email": user.email,
@@ -1286,7 +1286,9 @@ def public_profile_stats(db: Session, user: User) -> dict:
         "rank": account.rank if account else None,
         "current_rating": user.current_rating,
         "solved": len(solved_problem_ids(db, user.id)),
-        "attempted": db.query(Submission).filter_by(user_id=user.id).count(),
+        # Batch 14, M2: distinct problems, like "solved" above —
+        # submission rows would imply a much lower acceptance.
+        "attempted": len(attempted_problem_ids(db, user.id)),
         "current_streak": current_streak(db, user.id),
         "top_tags": [{"tag": t["tag"], "solved": t["solved"],
                       "attempted": t["attempted"],

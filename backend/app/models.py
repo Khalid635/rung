@@ -336,8 +336,8 @@ class DailyStat(Base):
     user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"),
                      nullable=False, index=True)
     day = Column(Date, nullable=False)
-    solved = Column(Integer, nullable=False, default=0)  # accepted submissions
-    attempted = Column(Integer, nullable=False, default=0)  # all submissions
+    solved = Column(Integer, nullable=False, default=0)  # distinct problems with an accepted submission
+    attempted = Column(Integer, nullable=False, default=0)  # distinct problems attempted
 
     __table_args__ = (UniqueConstraint("user_id", "day"),)
 

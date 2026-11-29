@@ -199,7 +199,7 @@ def test_public_profile_payload_when_public(client, db):
     assert body["handle"] == "Khalid_Bin_Masud"
     assert body["current_rating"] == 1400
     assert body["solved"] == 2
-    assert body["attempted"] == 3
+    assert body["attempted"] == 2  # Batch 14, M2: distinct problems (3 rows, 2 problems)
     assert body["current_streak"] >= 1
     assert body["last_synced_at"] is not None
     assert isinstance(body["top_tags"], list)

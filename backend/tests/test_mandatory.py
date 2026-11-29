@@ -38,6 +38,7 @@ dbmod.SessionLocal = sessionmaker(
     autocommit=False, autoflush=False, bind=dbmod.engine)
 
 from app import auth, models, services, sync as sync_engine  # noqa: E402
+from app.localtime import today_local  # noqa: E402
 from app.db import Base  # noqa: E402
 from app.main import app  # noqa: E402
 
@@ -343,7 +344,7 @@ def test_10_heatmap_full_history(db):
     full = services.heatmap(db, user.id, weeks=None)
     assert sum(d["count"] for d in full) == 3
     assert full[0]["date"] == "2024-01-05"
-    assert full[-1]["date"] == datetime.utcnow().date().isoformat()
+    assert full[-1]["date"] == today_local().isoformat()  # Batch 14, M3: Dhaka date, not UTC
     recent = services.heatmap(db, user.id, weeks=26)
     assert sum(d["count"] for d in recent) == 1  # only yesterday's solve
 
@@ -356,7 +357,7 @@ def test_11_cumulative_solved(db):
     pts = services.cumulative_solved(db, user.id)
     assert pts[0] == {"date": "2024-01-04", "solved": 0}
     assert pts[-1]["solved"] == 3
-    assert pts[-1]["date"] == datetime.utcnow().date().isoformat()
+    assert pts[-1]["date"] == today_local().isoformat()  # Batch 14, M3: Dhaka date, not UTC
     assert [p["solved"] for p in pts] == sorted(p["solved"] for p in pts)
     assert [p["date"] for p in pts] == sorted(p["date"] for p in pts)
     totals = {p["date"]: p["solved"] for p in pts}

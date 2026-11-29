@@ -348,6 +348,7 @@ export interface Dict {
   // Phase 3 — ML solvability prediction
   predSolvable: (pct: number) => string;
   predTitle: string;
+  predAssumed: string;
   predSettingsTitle: string;
   predModel: string;
   predTrainedOn: string;
@@ -531,6 +532,7 @@ export interface Dict {
   postmortemSolvedOf: (solved: number, attempted: number) => string;
   postmortemSubmissions: (n: number) => string;
   postmortemTimeSpent: (minutes: number) => string;
+  postmortemTimeSpan: string;
   postmortemNoContests: string;
   postmortemNoContestsHint: string;
   postmortemNoData: string;

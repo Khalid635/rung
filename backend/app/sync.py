@@ -34,6 +34,7 @@ from . import services
 from .cf import CFError, cf
 from .db import set_rls_user
 from .config import SYNC_LEASE_S, SYNC_MAX_ATTEMPTS, WORKER_POLL_S
+from .localtime import to_local_date
 from .models import (
     CfAccount,
     DailyStat,
@@ -90,6 +91,27 @@ def enqueue_sync(db: Session, user_id: int) -> SyncJob | None:
     db.add(job)
     db.commit()
     return job
+
+
+# Batch 14, M6: sync cooldown — 60 s between finished syncs.
+SYNC_COOLDOWN_S = 60
+
+
+def sync_cooldown_remaining(db: Session, user_id: int) -> int:
+    """Seconds until the user may start another sync (Batch 14, M6).
+
+    60 s after the latest done/failed job's updated_at. A pending or
+    running job is the enqueue path's 409, not a cooldown — this only
+    looks at finished jobs. Returns 0 when no cooldown applies.
+    """
+    job = (db.query(SyncJob).filter(
+        SyncJob.user_id == user_id,
+        SyncJob.status.in_(("done", "failed")))
+        .order_by(SyncJob.updated_at.desc()).first())
+    if job is None or job.updated_at is None:
+        return 0
+    elapsed = (datetime.utcnow() - job.updated_at).total_seconds()
+    return max(0, int(SYNC_COOLDOWN_S - elapsed))
 
 
 def recover_stale_jobs(db: Session) -> int:
@@ -167,36 +189,45 @@ def _store_rating_history(db: Session, user: User, history: list[dict]) -> None:
 
 
 def _rebuild_daily_weekly(db: Session, user_id: int) -> None:
-    """Rebuilds daily_stats + weekly_reports from the submissions table."""
+    """Rebuilds daily_stats + weekly_reports from the submissions table.
+
+    Batch 14, M1: counts are DISTINCT problems (like services._week_stats),
+    not submission rows — one problem submitted 3x counts once. Days are
+    Asia/Dhaka calendar days (M3), not UTC days.
+    """
     subs = (db.query(Submission, Problem)
             .join(Problem, Submission.problem_id == Problem.id)
             .filter(Submission.user_id == user_id).all())
-    per_day: dict[object, dict] = defaultdict(lambda: {"solved": 0, "attempted": 0})
+    per_day: dict[object, dict] = defaultdict(
+        lambda: {"solved": set(), "attempted": set()})
     per_week: dict[object, dict] = defaultdict(
-        lambda: {"solved": 0, "attempted": 0, "tags": defaultdict(lambda: [0, 0])})
+        lambda: {"solved": set(), "attempted": set(),
+                 "tags": defaultdict(lambda: [set(), set()])})
     for sub, prob in subs:
-        day = sub.submitted_at.date()
-        per_day[day]["attempted"] += 1
+        day = to_local_date(sub.submitted_at)
+        per_day[day]["attempted"].add(prob.id)
         monday = day - timedelta(days=day.weekday())
-        per_week[monday]["attempted"] += 1
+        per_week[monday]["attempted"].add(prob.id)
         if sub.verdict == "OK":
-            per_day[day]["solved"] += 1
-            per_week[monday]["solved"] += 1
+            per_day[day]["solved"].add(prob.id)
+            per_week[monday]["solved"].add(prob.id)
         for tag in prob.tags or []:
             cell = per_week[monday]["tags"][tag]
-            cell[1] += 1
+            cell[1].add(prob.id)
             if sub.verdict == "OK":
-                cell[0] += 1
+                cell[0].add(prob.id)
     db.query(DailyStat).filter(DailyStat.user_id == user_id).delete()
     for day, counts in per_day.items():
         db.add(DailyStat(user_id=user_id, day=day,
-                         solved=counts["solved"], attempted=counts["attempted"]))
+                         solved=len(counts["solved"]),
+                         attempted=len(counts["attempted"])))
     db.query(WeeklyReport).filter(WeeklyReport.user_id == user_id).delete()
     for monday, counts in per_week.items():
-        tag_acc = {tag: round(s / a, 2) if a else 0.0
+        tag_acc = {tag: round(len(s) / len(a), 2) if a else 0.0
                    for tag, (s, a) in counts["tags"].items()}
         db.add(WeeklyReport(user_id=user_id, week_start=monday,
-                            solved=counts["solved"], attempted=counts["attempted"],
+                            solved=len(counts["solved"]),
+                            attempted=len(counts["attempted"]),
                             tag_acceptance=tag_acc))
     db.commit()
 

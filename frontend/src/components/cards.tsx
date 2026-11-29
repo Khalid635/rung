@@ -127,6 +127,9 @@ export function ProblemCard({
         ))}
       </div>
       <p className="mt-3 text-sm text-muted">{formatWhy(why, t)}</p>
+      {why?.assumed && (
+        <p className="mt-1 text-xs text-muted">{t.predAssumed}</p>
+      )}
       {score !== undefined && (
         <p className="mt-1 font-mono text-xs text-muted">{t.recScore(score)}</p>
       )}
