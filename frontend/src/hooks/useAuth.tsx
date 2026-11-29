@@ -35,8 +35,16 @@ interface AuthState {
       The login page shows a banner naming the API origin. */
   cookiesBlocked: boolean;
   cookiesBlockedOrigin: string;
-  login: (email: string, password: string) => Promise<LoginResponse>;
-  register: (email: string, password: string) => Promise<RegisterResponse>;
+  login: (
+    email: string,
+    password: string,
+    turnstileToken?: string,
+  ) => Promise<LoginResponse>;
+  register: (
+    email: string,
+    password: string,
+    turnstileToken?: string,
+  ) => Promise<RegisterResponse>;
   verifyEmail: (email: string, code: string) => Promise<AuthResponse>;
   verifyTotp: (pre_token: string, code: string) => Promise<AuthResponse>;
   startGoogleSignIn: () => Promise<void>;
@@ -110,9 +118,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 
   const login = useCallback(
-    async (email: string, password: string): Promise<LoginResponse> => {
+    async (
+      email: string,
+      password: string,
+      turnstileToken?: string,
+    ): Promise<LoginResponse> => {
       setCookiesBlocked(false);
-      const res = await api.login(email, password);
+      const res = await api.login(email, password, turnstileToken);
       if (res.totp_required) return res;
       await afterAuth({
         email: res.email,
@@ -124,10 +136,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [afterAuth],
   );
 
-  const register = useCallback(async (email: string, password: string) => {
-    const res = await api.register(email, password);
-    return res;
-  }, []);
+  const register = useCallback(
+    async (email: string, password: string, turnstileToken?: string) => {
+      const res = await api.register(email, password, turnstileToken);
+      return res;
+    },
+    [],
+  );
 
   const verifyEmail = useCallback(
     async (email: string, code: string): Promise<AuthResponse> => {

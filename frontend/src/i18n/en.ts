@@ -280,6 +280,9 @@ export const en: Dict = {
   haveAccount: 'Already have an account?',
   accountCreated: 'Account created — check your inbox for the verification code.',
   somethingWrong: 'Something went wrong. Try again.',
+  captchaRequired: 'Please complete the verification check.',
+  captchaLoadError:
+    'Could not load the verification check — check your connection and refresh the page.',
   continueWithGoogle: 'Continue with Google',
   orContinueWith: 'or continue with',
   googleSigningIn: 'Signing you in with Google\u2026',

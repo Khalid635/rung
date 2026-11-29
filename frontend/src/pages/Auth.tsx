@@ -13,6 +13,9 @@ import { useAuth } from '../hooks/useAuth';
 import type { Theme } from '../hooks/useTheme';
 import { LampToggle } from '../components/LampToggle';
 import { Button, Card, Input } from '../components/ui';
+import { TurnstileWidget } from '../components/TurnstileWidget';
+import type { TurnstileWidgetHandle } from '../components/TurnstileWidget';
+import { resolveTurnstileSiteKey } from '../lib/turnstile';
 
 export function LoginPage({
   theme,
@@ -50,16 +53,23 @@ export function ForgotPasswordPage({
   const [sent, setSent] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // Batch 15: Turnstile CAPTCHA token for the forgot-password submit.
+  const siteKey = resolveTurnstileSiteKey(import.meta.env);
+  const [captchaToken, setCaptchaToken] = useState<string | null>(null);
+  const turnstileRef = useRef<TurnstileWidgetHandle | null>(null);
 
   async function submit(e: FormEvent) {
     e.preventDefault();
     setError(null);
     setBusy(true);
     try {
-      await api.forgotPassword(email);
+      await api.forgotPassword(email, captchaToken ?? undefined);
       setSent(true);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : t.somethingWrong);
+      // The token is single-use: a failed submit spent it, so reset
+      // the widget for a fresh token on the retry (Batch 15).
+      turnstileRef.current?.reset();
     } finally {
       setBusy(false);
     }
@@ -97,7 +107,20 @@ export function ForgotPasswordPage({
                   {error}
                 </p>
               )}
-              <Button type="submit" loading={busy} className="w-full">
+              <TurnstileWidget
+                ref={turnstileRef}
+                siteKey={siteKey}
+                onToken={setCaptchaToken}
+              />
+              {siteKey !== null && captchaToken === null && (
+                <p className="text-xs text-muted">{t.captchaRequired}</p>
+              )}
+              <Button
+                type="submit"
+                loading={busy}
+                disabled={busy || (siteKey !== null && captchaToken === null)}
+                className="w-full"
+              >
                 {t.forgotPasswordBtn}
               </Button>
             </form>
@@ -228,6 +251,10 @@ function AuthPage({
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // Batch 15: Turnstile CAPTCHA token for the login/register submit.
+  const siteKey = resolveTurnstileSiteKey(import.meta.env);
+  const [captchaToken, setCaptchaToken] = useState<string | null>(null);
+  const turnstileRef = useRef<TurnstileWidgetHandle | null>(null);
 
   // Google sign-in with 2FA on: the callback page passes the pre-token
   // via router state (Batch 14, M5) so this page opens straight at the
@@ -248,7 +275,7 @@ function AuthPage({
     setBusy(true);
     try {
       if (mode === 'login') {
-        const res = await login(email, password);
+        const res = await login(email, password, captchaToken ?? undefined);
         if (res.totp_required && res.pre_token) {
           setPreToken(res.pre_token);
           setStep('totp');
@@ -256,10 +283,13 @@ function AuthPage({
           navigate('/app', { replace: true });
         }
       } else {
-        await register(email, password);
+        await register(email, password, captchaToken ?? undefined);
         setStep('verify');
       }
     } catch (err) {
+      // The token is single-use: a failed submit spent it, so reset
+      // the widget for a fresh token on the retry (Batch 15).
+      turnstileRef.current?.reset();
       if (err instanceof ApiError && err.status === 403) {
         // Login before the signup code was verified -> show that step.
         setStep('verify');
@@ -388,7 +418,20 @@ function AuthPage({
                   {error}
                 </p>
               )}
-              <Button type="submit" loading={busy} className="w-full">
+              <TurnstileWidget
+                ref={turnstileRef}
+                siteKey={siteKey}
+                onToken={setCaptchaToken}
+              />
+              {siteKey !== null && captchaToken === null && (
+                <p className="text-xs text-muted">{t.captchaRequired}</p>
+              )}
+              <Button
+                type="submit"
+                loading={busy}
+                disabled={busy || (siteKey !== null && captchaToken === null)}
+                className="w-full"
+              >
                 {mode === 'login' ? t.logIn : t.createAccountBtn}
               </Button>
               <div className="flex items-center gap-3 text-xs text-muted" aria-hidden>

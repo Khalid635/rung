@@ -261,6 +261,8 @@ export interface Dict {
   haveAccount: string;
   accountCreated: string;
   somethingWrong: string;
+  captchaRequired: string;
+  captchaLoadError: string;
   continueWithGoogle: string;
   orContinueWith: string;
   googleSigningIn: string;

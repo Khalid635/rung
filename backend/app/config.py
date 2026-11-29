@@ -134,3 +134,13 @@ RESET_TOKEN_EXPIRE_MINUTES = int(os.environ.get("RESET_TOKEN_EXPIRE_MINUTES", "3
 # startup (Batch 6, reel #3). Falls back to DATABASE_URL. The runtime
 # engine keeps DATABASE_URL (the least-privilege app role in prod).
 MIGRATION_DATABASE_URL = os.environ.get("MIGRATION_DATABASE_URL", DATABASE_URL)
+
+# --- Batch 15: Cloudflare Turnstile CAPTCHA -------------------------------
+# The secret key lives in the environment (Render env in production) --
+# never in code. Until it is set, CAPTCHA verification is OFF (see
+# turnstile.py D3): the three gated endpoints still work, and /health
+# reports turnstile.configured=false. The frontend site key is a
+# separate VITE_TURNSTILE_SITE_KEY (Vercel env / frontend/.env).
+TURNSTILE_SECRET_KEY = os.environ.get("TURNSTILE_SECRET_KEY", "")
+TURNSTILE_VERIFY_URL = "https://challenges.cloudflare.com/turnstile/v0/siteverify"
+TURNSTILE_TIMEOUT_S = 10

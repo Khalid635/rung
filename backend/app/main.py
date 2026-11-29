@@ -31,7 +31,7 @@ from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from . import audit, google_oauth, hints, mailer, ml, postmortem_ai, ratelimit, seed, services, sync as sync_engine, totp
+from . import audit, google_oauth, hints, mailer, ml, postmortem_ai, ratelimit, seed, services, sync as sync_engine, totp, turnstile
 from .localtime import to_local_date
 from .auth import (
     CSRF_COOKIE,
@@ -137,6 +137,11 @@ def _train_model_at_startup() -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     _run_migrations()
+    # Batch 15, D3: CAPTCHA is OFF until the secret is set -- say so
+    # loudly in the deploy log instead of failing silently.
+    if not turnstile.is_configured():
+        print("[startup] TURNSTILE_SECRET_KEY is not set -- CAPTCHA "
+              "verification is OFF until it is set")
     db = SessionLocal()
     try:
         recovered = sync_engine.recover_stale_jobs(db)
@@ -183,8 +188,9 @@ async def _security_headers(request: Request, call_next):
         "camera=(), microphone=(), geolocation=()")
     # Hardening H5: HSTS (Render serves HTTPS only; browsers ignore this
     # on plain-HTTP dev). The CSP is the full companion set in production
-    # (the API returns JSON and the frontend has zero external resources,
-    # so script-src 'self' is safe there). Dev keeps frame-ancestors
+    # (the API returns JSON; the frontend's Turnstile script is served by
+    # Vercel, not the API, so script-src 'self' is safe here).
+    # Dev keeps frame-ancestors
     # only — /docs + /redoc load CDN scripts and would break under
     # script-src 'self'.
     response.headers["Strict-Transport-Security"] = (
@@ -309,11 +315,18 @@ async def _csrf_protect(request: Request, call_next):
 class RegisterIn(BaseModel):
     email: EmailStr
     password: str = Field(min_length=MIN_PASSWORD_LENGTH, max_length=128)
+    # Batch 15: Cloudflare Turnstile token from the widget. Optional in
+    # the schema so the existing tests (which send no token) keep
+    # working; the endpoint rejects a missing token whenever the
+    # secret is configured (D3).
+    turnstile_token: str | None = Field(default=None, max_length=2048)
 
 
 class LoginIn(BaseModel):
     email: EmailStr
     password: str = Field(min_length=1, max_length=128)
+    # Batch 15: see RegisterIn.
+    turnstile_token: str | None = Field(default=None, max_length=2048)
 
 
 class GoogleCallbackIn(BaseModel):
@@ -337,6 +350,8 @@ class ResendCodeIn(BaseModel):
 
 class ForgotPasswordIn(BaseModel):
     email: EmailStr
+    # Batch 15: see RegisterIn.
+    turnstile_token: str | None = Field(default=None, max_length=2048)
 
 
 class ResetPasswordIn(BaseModel):
@@ -499,9 +514,12 @@ def health():
     # Batch 14, M8: mail health is informational only — a mail outage
     # must never mark the service unhealthy (render.yaml health-checks
     # this endpoint).
+    # Batch 15: same for Turnstile — configured=false only means the
+    # CAPTCHA is off (D3), never an unhealthy service.
     return {"status": "ok", "service": "rung", "demo": True,
             "mail": {"configured": bool(RESEND_API_KEY),
-                     "last_failure_at": _MAIL_LAST_FAILURE_AT}}
+                     "last_failure_at": _MAIL_LAST_FAILURE_AT},
+            "turnstile": {"configured": turnstile.is_configured()}}
 
 
 _REGISTER_MESSAGE = ("If this email is new, check your inbox for the "
@@ -525,6 +543,24 @@ def _client_ip(request: Request) -> str:
         if forwarded:
             return forwarded.split(",")[-1].strip()
     return peer
+
+
+def _check_turnstile(token: str | None, request: Request) -> None:
+    """Batch 15: Turnstile CAPTCHA gate for the public auth endpoints.
+
+    Raises generic 400 when the token is missing/invalid and generic
+    503 when Cloudflare cannot be reached (fail closed). No detail
+    leaks: a bot learns nothing about the account from either code.
+    When the secret is not configured, verification is off (D3) and
+    this is a no-op.
+    """
+    try:
+        ok = turnstile.verify_turnstile_token(token, _client_ip(request))
+    except turnstile.TurnstileUnavailable:
+        raise HTTPException(
+            503, "Verification is temporarily unavailable — try again")
+    if not ok:
+        raise HTTPException(400, "Verification failed — please try again")
 
 
 def _hash_code(code: str) -> str:
@@ -622,6 +658,9 @@ def register(body: RegisterIn, request: Request, db: Session = Depends(get_db)):
     # burns Argon2 + DB rows + Resend quota).
     ratelimit.check_endpoint_allowed("auth/register", _client_ip(request))
     ratelimit.check_resend_allowed(body.email)
+    # Batch 15: CAPTCHA before the DB lookup (and before recording the
+    # resend — a failed challenge must not burn the victim's budget).
+    _check_turnstile(body.turnstile_token, request)
     ratelimit.record_resend(body.email)
     existing = db.query(User).filter_by(email=body.email).first()
     if existing is not None:
@@ -739,7 +778,8 @@ def _issue_reset_token(db: Session, user: User, send_fn=None) -> bool:
 
 
 @app.post(f"{V1}/auth/forgot-password")
-def forgot_password(body: ForgotPasswordIn, db: Session = Depends(get_db)):
+def forgot_password(body: ForgotPasswordIn, request: Request,
+                    db: Session = Depends(get_db)):
     """Starts a password reset (Batch 6, N2). The response is identical
     whether the email exists or not — no account enumeration.
     Rate-limited per email (1/min, 5/hour). The reset link is
@@ -747,6 +787,9 @@ def forgot_password(body: ForgotPasswordIn, db: Session = Depends(get_db)):
     a custom domain is live, the mail only delivers to the account
     owner's own address."""
     ratelimit.check_forgot_allowed(body.email)
+    # Batch 15: CAPTCHA before the DB lookup (and before recording the
+    # request — a failed challenge must not burn the victim's budget).
+    _check_turnstile(body.turnstile_token, request)
     ratelimit.record_forgot(body.email)
     user = db.query(User).filter_by(email=body.email).first()
     if user is not None:
@@ -822,6 +865,10 @@ def login(body: LoginIn, request: Request, response: Response, db: Session = Dep
     lock the real user out from another address)."""
     ip = _client_ip(request)
     ratelimit.check_login_allowed(ip, body.email)
+    # Batch 15: CAPTCHA before the DB lookup and the Argon2 check — a
+    # bot cannot burn password-hash work or probe passwords without
+    # passing the challenge first.
+    _check_turnstile(body.turnstile_token, request)
     user = db.query(User).filter_by(email=body.email).first()
     if user is None or not verify_password(body.password, user.password_hash):
         if user is None:

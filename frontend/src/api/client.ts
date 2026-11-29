@@ -258,10 +258,10 @@ export interface HandlePendingResponse {
 
 export const api = {
   health: () => request<{ status: string }>(`${V1}/health`),
-  register: (email: string, password: string) =>
+  register: (email: string, password: string, turnstileToken?: string) =>
     request<RegisterResponse>(`${V1}/auth/register`, {
       method: 'POST',
-      body: JSON.stringify({ email, password }),
+      body: JSON.stringify({ email, password, turnstile_token: turnstileToken }),
     }),
   verifyEmail: (email: string, code: string) =>
     request<AuthResponse>(`${V1}/auth/verify-email`, {
@@ -274,10 +274,10 @@ export const api = {
       body: JSON.stringify({ email }),
     }),
   /* Batch 6, N2 — password recovery. */
-  forgotPassword: (email: string) =>
+  forgotPassword: (email: string, turnstileToken?: string) =>
     request<{ ok: boolean; message: string }>(`${V1}/auth/forgot-password`, {
       method: 'POST',
-      body: JSON.stringify({ email }),
+      body: JSON.stringify({ email, turnstile_token: turnstileToken }),
     }),
   resetPassword: (token: string, newPassword: string) =>
     request<{ ok: boolean; message: string }>(`${V1}/auth/reset-password`, {
@@ -289,10 +289,10 @@ export const api = {
     request<{ ok: boolean; message: string }>(`${V1}/auth/set-password`, {
       method: 'POST',
     }),
-  login: (email: string, password: string) =>
+  login: (email: string, password: string, turnstileToken?: string) =>
     request<LoginResponse>(`${V1}/auth/login`, {
       method: 'POST',
-      body: JSON.stringify({ email, password }),
+      body: JSON.stringify({ email, password, turnstile_token: turnstileToken }),
     }),
   /* Google sign-in: the backend builds the authorization URL (the
      OAuth client lives server-side); the callback page exchanges the

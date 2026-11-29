@@ -1,10 +1,12 @@
 # Render Blueprint for Rung — one free web service (Docker).
 # Apply from the Render dashboard: New -> Blueprint -> select the
 # Khalid635/rung repo. No paid plan, no card.
-# After creation, set the two `sync: false` values in the dashboard:
+# After creation, set the three `sync: false` values in the dashboard:
 #   DATABASE_URL — Neon Postgres connection string (pooled, with ?sslmode=require)
 #   SECRET_KEY   — the production key (stored on the laptop at
 #                  D:\Projects\cp-compass\backend\.env.production)
+#   TURNSTILE_SECRET_KEY — Cloudflare Turnstile secret key (dashboard:
+#                  Turnstile -> Add site -> copy the secret key)
 # Then update CORS_ORIGINS below to the real Vercel URL and redeploy.
 services:
   - type: web
@@ -19,6 +21,8 @@ services:
       - key: DATABASE_URL
         sync: false
       - key: SECRET_KEY
+        sync: false
+      - key: TURNSTILE_SECRET_KEY
         sync: false
       - key: CORS_ORIGINS
         value: https://rung-cp.vercel.app,https://cp-compass-phi.vercel.app
