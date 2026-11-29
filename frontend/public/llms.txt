@@ -1,0 +1,18 @@
+# Rung
+
+> Rung is a free Codeforces practice planner. Your Codeforces data tells you what to practice today, which topic is weak, and what to revise.
+
+Rung syncs a Codeforces handle and turns the submission history into a practice plan: weak-topic analysis, problem recommendations with a predicted solve chance, a spaced-repetition revision queue, contest post-mortems, and AI-generated hints. Sign-in is by email or Google; a demo mode lets anyone explore without an account.
+
+## Pages
+
+- [Home](https://rung-cp.vercel.app/): landing page, features, and FAQ.
+- [Demo](https://rung-cp.vercel.app/demo): explore Rung with sample data, no account needed.
+- [Public profile](https://rung-cp.vercel.app/u/Khalid_Bin_Masud): example public Codeforces profile (profiles are opt-in public).
+- [Privacy Policy](https://rung-cp.vercel.app/privacy): how Rung handles your data.
+- [Terms](https://rung-cp.vercel.app/terms): terms of use.
+
+## More
+
+- [Source code](https://github.com/Khalid635/rung): Rung is open source on GitHub.
+- [Sitemap](https://rung-cp.vercel.app/sitemap.xml): machine-readable list of public pages.

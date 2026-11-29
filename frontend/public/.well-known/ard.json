@@ -1,0 +1,35 @@
+{
+    "entries": [
+        {
+            "capabilities": [
+                "ExploreDemo",
+                "ReadPublicProfile",
+                "ExplainRecommendations"
+            ],
+            "description": "Instructions for AI agents on how to use Rung, a free Codeforces practice planner: explore the demo, read public profiles, and understand recommendations, weak topics, and revision queues.",
+            "displayName": "Rung Guide",
+            "identifier": "urn:air:rung-cp.vercel.app:skill:rung-guide",
+            "representativeQueries": [
+                "What should I practice on Codeforces today?",
+                "Which Codeforces topics am I weakest at?",
+                "What problems should I revise next?",
+                "Show me a Codeforces practice plan"
+            ],
+            "tags": [
+                "codeforces",
+                "competitive-programming",
+                "practice-planner"
+            ],
+            "type": "application/agent-skills+md",
+            "updatedAt": "2026-11-29T11:43:00Z",
+            "url": "https://rung-cp.vercel.app/.well-known/agent-skills/rung/SKILL.md",
+            "version": "1.0.0"
+        }
+    ],
+    "host": {
+        "displayName": "Rung",
+        "documentationUrl": "https://github.com/Khalid635/rung",
+        "identifier": "did:web:rung-cp.vercel.app"
+    },
+    "specVersion": "1.0"
+}
