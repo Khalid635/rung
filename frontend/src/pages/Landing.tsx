@@ -11,14 +11,12 @@
    one shared score (lib/score — same formula as the demo and the real
    app, totals computed, never hand-written). Picks below 25 are dropped,
    so the demo shows 2 picks today. */
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { motion, useReducedMotion } from 'motion/react';
 import { ChevronDown, Compass, GitBranch, ListChecks, Target, X } from 'lucide-react';
 import { Button, Card, Tabs } from '../components/ui';
 import { GlassPanel } from '../components/glass';
-import { CountUp } from '../components/CountUp';
-import { TextEffect } from '../components/TextEffect';
 import {
   MIN_SCORE_THRESHOLD,
   SCORE_WEIGHTS,
@@ -27,7 +25,7 @@ import {
 } from '../lib/score';
 import type { ScoreFactors } from '../lib/score';
 import { LandingHeader } from '../components/layout';
-import Hero3D from '../components/Hero3D';
+import HeroBackdrop from '../components/HeroBackdrop';
 import { formatWhy, useLanguage } from '../i18n';
 import type { WhyInfo } from '../i18n/dict';
 import type { Theme } from '../hooks/useTheme';
@@ -128,19 +126,6 @@ function FaqAccordion({ items }: { items: { q: string; a: string }[] }) {
 export default function Landing({ theme, toggleTheme }: { theme: Theme; toggleTheme: () => void }) {
   const { t } = useLanguage();
   const reduceMotion = useReducedMotion();
-  /* One subtle Rise & Settle entrance for the hero copy (getlayers pick:
-     a single preset, headings only, 300 ms, staggered). Starts at 60%
-     opacity so the first paint is never washed out (colour-fix 2026-11-27).
-     Skipped entirely under prefers-reduced-motion. */
-  const rise = (delay: number) =>
-    reduceMotion
-      ? {}
-      : {
-          initial: { opacity: 0.6, y: 6 },
-          animate: { opacity: 1, y: 0 },
-          transition: { duration: 0.3, delay, ease: 'easeOut' as const },
-        };
-
   /* Small visuals for the feature cards — real demo numbers, not
      decoration: dp acceptance 45% vs graphs 60% vs math 94%; the two
      scored picks; a 1/3/7/14/30-day revision ladder. */
@@ -208,39 +193,6 @@ export default function Landing({ theme, toggleTheme }: { theme: Theme; toggleTh
         transition: { duration: 0.45, ease: 'easeOut' as const },
       };
 
-  /* Scroll-assembled hero preview (landing batch 2026-11-27): the browser
-     mock settles in and the rating sparkline draws itself once, when it
-     scrolls into view. GSAP/CSS only — no frame video (too heavy for
-     low-end phones). Transform/opacity only, so it stays cheap on mobile.
-     GSAP loads lazily (dynamic import) so it never blocks first paint.
-     Skipped entirely under prefers-reduced-motion. */
-  const previewRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (reduceMotion || !previewRef.current) return;
-    let ctx: { revert: () => void } | undefined;
-    let cancelled = false;
-    (async () => {
-      const gsapMod = (await import('gsap')).default;
-      const { ScrollTrigger } = await import('gsap/ScrollTrigger');
-      if (cancelled) return;
-      gsapMod.registerPlugin(ScrollTrigger);
-      ctx = gsapMod.context(() => {
-        gsapMod.from(previewRef.current, {
-          y: 48,
-          opacity: 0,
-          scale: 0.985,
-          duration: 0.7,
-          ease: 'power3.out',
-          scrollTrigger: { trigger: previewRef.current, start: 'top 88%', once: true },
-        });
-      });
-    })();
-    return () => {
-      cancelled = true;
-      ctx?.revert();
-    };
-  }, [reduceMotion]);
-
   const STEPS = [
     { n: '1', title: t.step1Title, text: t.step1Text },
     { n: '2', title: t.step2Title, text: t.step2Text },
@@ -293,11 +245,11 @@ export default function Landing({ theme, toggleTheme }: { theme: Theme; toggleTh
       <LandingHeader theme={theme} toggleTheme={toggleTheme} />
       <main>
 
-      {/* Hero — 3D compass backdrop (lazy canvas, static poster fallback) */}
+      {/* Hero — static compass backdrop (poster SVG only; Batch 17 — the WebGL canvas was removed for Mobile Performance 90+) */}
       <section className="relative mx-auto max-w-[1280px] overflow-x-clip px-4 pb-14 pt-10 text-center md:px-6 md:pt-14">
-        <Hero3D theme={theme} />
+        <HeroBackdrop />
         <div className="relative">
-          <motion.div {...rise(0)} className="mx-auto flex w-fit items-center gap-2">
+          <div className="mx-auto flex w-fit items-center gap-2">
             <p className="flex items-center gap-2 rounded-full border border-border bg-surface-2 px-3 py-1 text-xs text-muted">
               <Compass size={14} className="text-primary" aria-hidden />
               {t.landingBadge}
@@ -307,9 +259,8 @@ export default function Landing({ theme, toggleTheme }: { theme: Theme; toggleTh
             <p className="rounded-full border border-muted/50 bg-surface px-3 py-1 text-xs font-semibold text-muted">
               {t.betaBadge}
             </p>
-          </motion.div>
-          <motion.h1
-            {...rise(0.08)}
+          </div>
+          <h1
             className="font-display relative z-[1] mx-auto mt-5 max-w-[26ch] text-[clamp(2.25rem,5vw,3.5rem)] font-normal leading-[1.15]"
           >
             {t.landingTitlePre}
@@ -317,41 +268,29 @@ export default function Landing({ theme, toggleTheme }: { theme: Theme; toggleTh
             {t.landingTitleMid}
             <span className="text-gradient-gold">{t.landingTitleGold}</span>
             {t.landingTitlePost}
-          </motion.h1>
-          {reduceMotion ? (
-            <p className="mx-auto mt-4 max-w-xl text-base text-muted md:text-lg">
-              {t.landingSub}
-            </p>
-          ) : (
-            <TextEffect
-              per="word"
-              preset="fade-in-blur"
-              delay={0.16}
-              className="mx-auto mt-4 max-w-xl text-base text-muted md:text-lg"
-            >
-              {t.landingSub}
-            </TextEffect>
-          )}
-          <motion.div {...rise(0.24)} className="mt-7 flex flex-wrap items-center justify-center gap-3">
+          </h1>
+          <p className="mx-auto mt-4 max-w-xl text-base text-muted md:text-lg">
+            {t.landingSub}
+          </p>
+          <div className="mt-7 flex flex-wrap items-center justify-center gap-3">
             <Link to="/demo" className="glass-btn glass-btn--lg">
               <span className="glass-btn__label">{t.tryDemoNoLogin}</span>
             </Link>
             <Link to="/register" className="glass-btn glass-btn--ghost glass-btn--lg">
               <span className="glass-btn__label">{t.createAccount}</span>
             </Link>
-          </motion.div>
+          </div>
 
-          <motion.p {...rise(0.3)} className="mt-4 text-sm text-muted">
+          <p className="mt-4 text-sm text-muted">
             {t.freeLine}
-          </motion.p>
+          </p>
 
           {/* Browser-frame dashboard preview — a REAL screenshot of the demo
               dashboard (public/showcase-dashboard-v2.webp, cropped to its top),
-              with a count-up stat strip above it. The numbers are the demo
+              with a stat strip above it. The numbers are the demo
               account's snapshot (1478 rating, 138 solved, 2-day streak,
               3 due); they drift as the seed ages. */}
           <div
-            ref={previewRef}
             className="mx-auto mt-10 max-w-4xl overflow-hidden rounded-lg border border-border bg-surface text-left shadow-2xl"
           >
             <div className="flex items-center gap-1.5 border-b border-border bg-surface-2 px-4 py-2.5">
@@ -373,7 +312,7 @@ export default function Landing({ theme, toggleTheme }: { theme: Theme; toggleTh
                 <div key={label as string} className="rounded-md border border-border bg-bg p-3">
                   <p className="text-[11px] uppercase tracking-wide text-muted">{label}</p>
                   <p className="mt-1 font-mono text-xl font-semibold">
-                    <CountUp value={value as number} />
+                    {value}
                     {label === t.previewStreak ? ` ${t.previewStreakValue.replace(/^\d+\s*/, '')}` : ''}
                   </p>
                 </div>
