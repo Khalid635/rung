@@ -173,6 +173,10 @@ The backtest that produced the by-time and precision@k numbers is
   limits (Neon 100 CU-hours/mo, Render 750 hrs/mo + 15-min sleep,
   Vercel Hobby 100 GB/mo, personal non-commercial use).
 
+## Contributing
+
+Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for local setup, test commands and the PR process. New to the codebase? Start with issues labelled [`good first issue`](https://github.com/Khalid635/rung/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22). A maintainer reviews issues and pull requests within 48 hours.
+
 ## License
 
 MIT — see `LICENSE`.
