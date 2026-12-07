@@ -1,4 +1,3 @@
 User-agent: *
 Allow: /
 Sitemap: https://rung-cp.vercel.app/sitemap.xml
-Agentmap: https://rung-cp.vercel.app/.well-known/ard.json
