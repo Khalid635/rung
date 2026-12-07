@@ -168,7 +168,9 @@ The backtest that produced the by-time and precision@k numbers is
   Set `DATABASE_URL` (Neon) and `SECRET_KEY` in the Render dashboard.
 - `frontend/vercel.json` — Vite project, SPA fallback. Set `VITE_API_BASE`
   to the Render backend URL in the Vercel project settings.
-- `.github/workflows/ci.yml` — pytest + frontend build on every push/PR.
+- CI: not wired up yet — adding `.github/workflows/ci.yml` (pytest +
+  frontend build on every push/PR) is tracked in
+  [issue #1](https://github.com/Khalid635/rung/issues/1).
 - See `docs/architecture.md` for the system diagram and the free-tier
   limits (Neon 100 CU-hours/mo, Render 750 hrs/mo + 15-min sleep,
   Vercel Hobby 100 GB/mo, personal non-commercial use).

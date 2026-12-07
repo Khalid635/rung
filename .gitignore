@@ -52,3 +52,18 @@ archive/
 backend/scripts/problemset-cache.json
 # Batch 6 #3: Neon least-privilege app-role credential file (never commit)
 NEON-APP-ROLE.txt
+
+# Secret hardening (audit 2026-12-07): every env variant except the
+# committed example, plus key/cert/credential files and SQLite DBs.
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa*
+id_ed25519*
+credentials*.json
+service-account*.json
+*.sqlite
+*.sqlite3
