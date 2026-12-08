@@ -41,3 +41,16 @@ export function upsertSavedView(
   const merged = [...views.filter((view) => view.id !== next.id), next];
   return merged.slice(-MAX_SAVED_VIEWS);
 }
+
+export const SAVED_VIEWS_KEY = 'cp_saved_views_v1';
+
+export type SavedViewDraft = Omit<SavedView, 'id'>;
+
+export function parseSavedViewsJson(raw: string | null): SavedView[] {
+  if (raw == null) return [];
+  try {
+    return parseSavedViews(JSON.parse(raw));
+  } catch {
+    return [];
+  }
+}
