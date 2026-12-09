@@ -1,31 +1,21 @@
 /* Saved views — named filter sets for the Practice page, stored in
    localStorage (server-backed later). A view remembers tag + rating band +
-   hide-solved, so one click re-applies a favourite filter combination. */
+   hideSolved, so one click re-applies a favourite filter combination. */
 import { useCallback, useState } from 'react';
+import {
+  parseSavedViewsJson,
+  SAVED_VIEWS_KEY,
+  type SavedView,
+  type SavedViewDraft,
+} from '../lib/savedViews';
 
-export interface SavedView {
-  id: string;
-  name: string;
-  tag: string;
-  minRating: string;
-  maxRating: string;
-  hideSolved: boolean;
-}
-
-export type SavedViewDraft = Omit<SavedView, 'id'>;
-
-const KEY = 'cp_saved_views_v1';
+// The SavedView shape lives in ../lib/savedViews so its parsing can be
+// unit-tested without React; re-export it so existing imports keep working.
+export type { SavedView, SavedViewDraft } from '../lib/savedViews';
 
 function load(): SavedView[] {
   try {
-    const raw = localStorage.getItem(KEY);
-    if (!raw) return [];
-    const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed.filter(
-      (v): v is SavedView =>
-        typeof v === 'object' && v !== null && typeof (v as SavedView).id === 'string',
-    );
+    return parseSavedViewsJson(localStorage.getItem(SAVED_VIEWS_KEY));
   } catch {
     return [];
   }
@@ -36,13 +26,13 @@ export function useSavedViews() {
 
   const save = useCallback((draft: SavedViewDraft) => {
     const next: SavedView[] = [...load(), { ...draft, id: `${Date.now()}` }];
-    localStorage.setItem(KEY, JSON.stringify(next));
+    localStorage.setItem(SAVED_VIEWS_KEY, JSON.stringify(next));
     setViews(next);
   }, []);
 
   const remove = useCallback((id: string) => {
     const next = load().filter((v) => v.id !== id);
-    localStorage.setItem(KEY, JSON.stringify(next));
+    localStorage.setItem(SAVED_VIEWS_KEY, JSON.stringify(next));
     setViews(next);
   }, []);
 
