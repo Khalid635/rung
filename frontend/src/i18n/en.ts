@@ -87,7 +87,7 @@ export const en: Dict = {
     'Yes. Rung runs on free hosting tiers and the Codeforces public API — there is no paid plan, no card, and no trial that runs out.',
   faqQ2: 'Do I need a password or my Codeforces login?',
   faqA2:
-    'No. You only register with an email and a password for this site. Your Codeforces handle is public data — we never ask for your Codeforces password.',
+    'No Codeforces password, ever — your handle is public data. Sign in with Google (one click, no password to remember); that’s the sign-up path right now.',
   faqQ3: 'What data is saved about me?',
   faqA3:
     'Your email address, and your password only as an Argon2 hash — never in plain text. Your submissions and problems come from the public Codeforces API. Your notes and settings are written by you, not taken from the API. You can export everything or delete your account in Settings.',
